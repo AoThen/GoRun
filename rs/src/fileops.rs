@@ -126,63 +126,90 @@ pub fn show_properties(_path: &str) {
     log::warn!("Properties dialog is only supported on Windows");
 }
 
-/// 打开文件所在位置并选中（explorer /select）。
+/// 打开文件所在位置并选中：后台线程经 SHOpenFolderAndSelectItems 让 shell 复用同目录已开窗口，
+/// 不再每次拉起新的 explorer.exe 进程。
 #[cfg(windows)]
 pub fn open_file_location(path: &str) {
-    use std::ffi::OsStr;
-    use std::os::windows::ffi::OsStrExt;
-    use std::path::Path;
-    use windows::Win32::UI::Shell::ShellExecuteW;
-    use windows::Win32::UI::WindowsAndMessaging::SW_SHOW;
+    let path = path.to_string();
+    let spawn = std::thread::Builder::new()
+        .name("open-file-location".to_string())
+        .spawn(move || open_file_location_blocking(&path));
+    if let Err(err) = spawn {
+        log::error!("Failed to spawn open-file-location thread: {}", err);
+    }
+}
+
+#[cfg(windows)]
+fn open_file_location_blocking(path: &str) {
+    use windows::Win32::System::Com::{
+        CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+    };
 
     if crate::runner::is_url(path) {
         log::debug!("Skip open file location for URL target: {}", path);
         return;
     }
 
-    // P2-10：explorer /select 对含逗号的路径解析错位（已知 explorer 命令行限制），
-    // 此时回退为仅打开父目录（可看到文件但无法选中），保证可用性；
-    // 其余路径保持 /select 选中行为。
-    let select = !path.contains(',');
-    let target = if select {
-        path.to_string()
-    } else {
-        match Path::new(path).parent() {
-            // parent 为空（相对路径无目录分量）时回退原路径，避免 explorer 空参打开未知目录
-            Some(parent) if !parent.as_os_str().is_empty() => {
-                log::debug!("Path contains comma; opening parent dir: {:?}", parent);
-                parent.to_string_lossy().into_owned()
-            }
-            _ => path.to_string(),
+    // SHOpenFolderAndSelectItems 会加载 shell 扩展，需要 OLE/STA 公寓；新线程先初始化 COM，
+    // 成功后配对反初始化（失败时跳过，避免破坏其他线程的 COM 状态）。
+    let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+    let initialized = com.is_ok();
+    if !initialized {
+        log::warn!("open-file-location: CoInitializeEx failed: {:?}", com);
+    }
+
+    if !reveal_path_via_shell(path) {
+        // 目标本身无法解析（不存在的叶子或虚拟命名空间）：退回打开父目录，保留旧兜底语义。
+        let folder = std::path::Path::new(path)
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| p.to_string_lossy().into_owned());
+        if !folder.is_some_and(|folder| reveal_path_via_shell(&folder)) {
+            log::error!(
+                "Failed to open file location for {}: shell could not reveal the path",
+                path
+            );
         }
-    };
-    let escaped = target.replace('"', "\"\"");
-    let params_str = if select {
-        format!("/select,\"{}\"", escaped)
-    } else {
-        format!("\"{}\"", escaped)
-    };
-    let params = OsStr::new(&params_str)
+    }
+
+    if initialized {
+        // SAFETY: 与上面的成功初始化配对。
+        unsafe { CoUninitialize() };
+    }
+}
+
+/// 让 shell 打开 `path` 所在目录并选中它（若本身是目录则直接打开）。返回是否成功。
+/// PIDL 为二进制结构，空格/中文/逗号/引号/UNC 路径天然无需转义。
+#[cfg(windows)]
+fn reveal_path_via_shell(path: &str) -> bool {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::UI::Shell::{ILFree, SHOpenFolderAndSelectItems, SHParseDisplayName};
+    use windows::core::PCWSTR;
+
+    let path_wide: Vec<u16> = OsStr::new(path)
         .encode_wide()
         .chain(std::iter::once(0))
-        .collect::<Vec<u16>>();
-
-    unsafe {
-        let result = ShellExecuteW(
-            None,
-            windows::core::w!("open"),
-            windows::core::w!("explorer"),
-            windows::core::PCWSTR(params.as_ptr()),
-            windows::core::PCWSTR(std::ptr::null()),
-            SW_SHOW,
-        );
-        if (result.0 as usize) <= 32 {
-            log::error!(
-                "Failed to open file location, error code: {}",
-                result.0 as usize
-            );
-        } else {
-            log::info!("Opened file location: {}", target);
+        .collect();
+    let mut pidl = std::ptr::null_mut();
+    // SAFETY: path_wide 以 NUL 结尾；PIDL 在调用后释放。
+    let parsed = unsafe { SHParseDisplayName(PCWSTR(path_wide.as_ptr()), None, &raw mut pidl, 0, None) };
+    if parsed.is_err() || pidl.is_null() {
+        return false;
+    }
+    // SAFETY: pidl 由 SHParseDisplayName 分配，调用后立即释放；shell 复用同目录已开窗口并选中该项。
+    let status = unsafe { SHOpenFolderAndSelectItems(pidl.cast_const(), None, 0) };
+    // SAFETY: pidl 已不再使用。
+    unsafe { ILFree(Some(pidl.cast_const())) };
+    match status {
+        Ok(()) => {
+            log::info!("Opened file location: {}", path);
+            true
+        }
+        Err(err) => {
+            // 调用方可能仍能打开父目录；此处仅记 debug，避免已兜底成功却报错。
+            log::debug!("SHOpenFolderAndSelectItems failed for {}: {}", path, err);
+            false
         }
     }
 }
