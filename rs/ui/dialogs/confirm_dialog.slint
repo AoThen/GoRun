@@ -1,5 +1,5 @@
 import { Theme } from "../theme.slint";
-import { VerticalBox, HorizontalBox, ScrollView } from "std-widgets.slint";
+import { VerticalBox, HorizontalBox } from "std-widgets.slint";
 
 export component ConfirmDialog {
     in-out property <bool> dialog-visible;
@@ -32,8 +32,8 @@ export component ConfirmDialog {
             pointer-event(PointerEvent) => { EventResult.accept }
         }
 
-        // 垂直居中容器：卡片高度贴合内容，消息区用 ScrollView 滚动——
-        // 长消息（如外部配置目标列表）不再把卡片撑出屏幕/与背景堆叠，
+        // 垂直居中容器：卡片高度贴合内容，消息区经 Flickable 滚动——
+        // 长消息（如清理无效条目的预览列表）不再把卡片撑出屏幕/与背景堆叠，
         // 矮窗口时卡片收缩到窗口 92% 内滚动显示。
         VerticalLayout {
             alignment: center;
@@ -59,17 +59,35 @@ export component ConfirmDialog {
                     font-weight: 700;
                 }
 
-                ScrollView {
+                // 消息区：Flickable + 布局子元素。
+                // 依据 Slint 1.19 文档：Flickable/ScrollView 的内容尺寸与 preferred 尺寸
+                // 只取自"布局子元素"，纯 Text 子元素不贡献任何尺寸 → 原先 ScrollView 内
+                // 直接放裸 Text 时，卡片 preferred 高度塌缩到 180px 底线、消息视口仅剩
+                // ~50px，且内容高度不回流导致多行消息（清理无效条目预览）被裁剪、无法
+                // 滚动。改用 Flickable（无 ScrollView 内置的 preferred-height: 100%）
+                // + 布局子元素（VerticalBox，内联后为 VerticalLayout）：卡片高度随消息
+                // 内容自适应，超出窗口可用高时内部滚动。
+                Flickable {
                     vertical-stretch: 1;
+                    // 鼠标拖动不平移内容（防误触滚动），滚轮滚动不受影响（同 item_grid.slint）
+                    mouse-drag-pan-enabled: false;
 
-                    Text {
-                        text: root.message;
-                        color: Theme.text-2;
-                        font-size: 13px;
-                        // 约束在 ScrollView 视口宽度内换行：否则按 preferred 宽度
-                        // （整行不换行）溢出卡片，两端被裁（同覆盖层 100% 规则）
+                    VerticalBox {
+                        // 显式清零：std-widgets VerticalBox 默认带 StyleMetrics 的
+                        // layout-padding/spacing，会污染消息高度测量
                         width: 100%;
-                        wrap: word-wrap;
+                        padding: 0px;
+                        spacing: 0px;
+
+                        Text {
+                            text: root.message;
+                            color: Theme.text-2;
+                            font-size: 13px;
+                            // 约束在布局内容宽度内换行：否则按 preferred 宽度
+                            // （整行不换行）溢出卡片，两端被裁（同覆盖层 100% 规则）
+                            width: 100%;
+                            wrap: word-wrap;
+                        }
                     }
                 }
 
