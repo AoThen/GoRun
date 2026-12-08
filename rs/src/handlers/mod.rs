@@ -87,11 +87,13 @@ enum ItemMenuAction {
 }
 
 /// 项目右键菜单条目构建（纯函数）：返回文本与动作的平行数组。
-/// 搜索态隐藏上移/下移（搜索结果排序语义与全局向量不一致，建议④）；
+/// 搜索态与"常用优先"态隐藏上移/下移（两种态下显示序 ≠ 数组序，菜单按 item_id
+/// 操作数组序相邻项会与用户所见不符，与拖拽守卫同策略）；
 /// "移动到..." 单项折叠（cats.len()>=2 才显示），点击后下钻为分类列表。
 fn build_item_menu(
     lb: &Localization,
     searching: bool,
+    usage_sort: bool,
     cats: &[(String, String)],
 ) -> (Vec<slint::SharedString>, Vec<ItemMenuAction>) {
     let mut texts: Vec<slint::SharedString> = Vec::new();
@@ -106,7 +108,7 @@ fn build_item_menu(
     actions.push(ItemMenuAction::CopyPath);
     texts.push(lb.tr("Menu_OpenLocationFile").into());
     actions.push(ItemMenuAction::OpenLocation);
-    if !searching {
+    if !searching && !usage_sort {
         texts.push(lb.tr("Menu_MoveUp").into());
         actions.push(ItemMenuAction::MoveUp);
         texts.push(lb.tr("Menu_MoveDown").into());
@@ -162,15 +164,16 @@ fn run_all_summary_text(loc: &Localization, success: i32, failed: i32) -> String
 }
 
 /// 条目拖拽排序落点处理（纯状态操作，on_dropped_on 回调与测试复用）：
-/// 守卫（越界/同位/搜索态/空分类）+ 重排 + 落盘。返回是否发生重排。
-/// 搜索态排序语义与全局向量不一致，直接忽略（与菜单隐藏上移/下移同理）。
+/// 守卫（越界/同位/搜索态/常用优先态/空分类）+ 重排 + 落盘。返回是否发生重排。
+/// 搜索态与"常用优先"态下显示序 ≠ 数组序，落点索引不能直接套到数组槽位，
+/// 直接忽略（与菜单隐藏上移/下移同理）。
 fn apply_item_drop(state: &Rc<RefCell<AppState>>, source: usize, target: usize) -> bool {
     if source == usize::MAX || source == target {
         return false;
     }
     let mut state = state.borrow_mut();
-    if !state.search_query.is_empty() {
-        log::debug!("Drop ignored during search");
+    if !state.search_query.is_empty() || state.manager.usage_sort_enabled() {
+        log::debug!("Drop ignored during search or usage sort");
         return false;
     }
     let cat_id = state.current_category_id.clone();
@@ -1017,9 +1020,10 @@ pub fn wire_handler(
         log::debug!("Item right-clicked: id={}", id);
         mk_item.set(0);
         rci.replace(Some(id.to_string()));
-        // 搜索态排序语义与全局向量不一致，隐藏 Move Up/Down（建议④）
+        // 搜索态/常用优先态显示序 ≠ 数组序，隐藏 Move Up/Down（菜单项按数组序操作）
         let st = state_search_menu.borrow();
         let searching = !st.search_query.is_empty();
+        let usage_sort = st.manager.usage_sort_enabled();
         let cats: Vec<(String, String)> = st
             .manager
             .categories()
@@ -1030,7 +1034,7 @@ pub fn wire_handler(
         drop(st);
         let lb = loc_m.borrow();
         // 菜单文本与动作平行构建（纯函数，增删项不依赖手写索引）
-        let (menu_vec, actions) = build_item_menu(&lb, searching, &cats);
+        let (menu_vec, actions) = build_item_menu(&lb, searching, usage_sort, &cats);
         drop(lb);
         // v2 危险项标红：删除项为 danger；由 action 映射生成，避免索引错位
         let danger: Vec<bool> = actions
@@ -1056,11 +1060,17 @@ pub fn wire_handler(
         rci_bg.replace(None);
         let st = state_bg.borrow();
         let loc_m = st.loc.clone();
+        let usage_sort = st.manager.usage_sort_enabled();
         drop(st);
         let lb = loc_m.borrow();
         let sort_tpl = lb.tr("Menu_SortBy").to_string();
         let sort_name = lb.tr("Menu_Sort_Name").to_string();
         let sort_usage = lb.tr("Menu_Sort_RunCount").to_string();
+        let toggle_text = if usage_sort {
+            lb.tr("Menu_UsageSortOff")
+        } else {
+            lb.tr("Menu_UsageSortOn")
+        };
         let menu_vec = vec![
             slint::SharedString::from(lb.tr("Menu_NewItem")),
             slint::SharedString::from(lb.tr("Menu_NewC")),
@@ -1069,11 +1079,12 @@ pub fn wire_handler(
             slint::SharedString::from(sort_tpl.replace("{0}", &sort_name)),
             slint::SharedString::from(sort_tpl.replace("{0}", &sort_usage)),
             slint::SharedString::from(lb.tr("Menu_RunAll")),
+            slint::SharedString::from(toggle_text),
         ];
         if let Some(ui) = weak_ui_bg.upgrade() {
             // v2：背景菜单无危险项
-            set_context_menu(&ui, menu_vec, vec![false; 7]);
-            geometry::position_menu_at_cursor(&ui, x, y, 7);
+            set_context_menu(&ui, menu_vec, vec![false; 8]);
+            geometry::position_menu_at_cursor(&ui, x, y, 8);
         }
     });
 
@@ -1660,24 +1671,42 @@ pub fn wire_handler(
                 }
                 4 => {
                     let mut state = state_menu.borrow_mut();
+                    let usage_sort = state.manager.usage_sort_enabled();
                     let cat_id = state.current_category_id.clone();
                     state.manager.sort_items_by_name(&cat_id);
                     state.save_if_modified();
                     let q = state.search_query.clone();
+                    let loc_m = state.loc.clone();
                     drop(state);
                     if let Some(ui) = weak_ui_menu.upgrade() {
                         ui_sync::refresh_items_ui(&ui, &state_menu.borrow(), &cat_id, &q);
+                        if usage_sort {
+                            ui_sync::show_toast(
+                                &ui,
+                                loc_m.borrow().tr("Status_SortUnderUsageSort").to_string(),
+                                false,
+                            );
+                        }
                     }
                 }
                 5 => {
                     let mut state = state_menu.borrow_mut();
+                    let usage_sort = state.manager.usage_sort_enabled();
                     let cat_id = state.current_category_id.clone();
                     state.manager.sort_items_by_usage(&cat_id);
                     state.save_if_modified();
                     let q = state.search_query.clone();
+                    let loc_m = state.loc.clone();
                     drop(state);
                     if let Some(ui) = weak_ui_menu.upgrade() {
                         ui_sync::refresh_items_ui(&ui, &state_menu.borrow(), &cat_id, &q);
+                        if usage_sort {
+                            ui_sync::show_toast(
+                                &ui,
+                                loc_m.borrow().tr("Status_SortUnderUsageSort").to_string(),
+                                false,
+                            );
+                        }
                     }
                 }
                 6 => {
@@ -1716,6 +1745,38 @@ pub fn wire_handler(
                         ui.set_confirm_dialog_visible(true);
                     }
                 }
+                7 => {
+                    // 常用优先开关：仅切换显示排序偏好，不改条目数据（不触碰 sort_order）。
+                    let mut state = state_menu.borrow_mut();
+                    let enabled = !state.manager.usage_sort_enabled();
+                    state
+                        .manager
+                        .config_mut()
+                        .extra_set_bool(crate::item_manager::USAGE_SORT_KEY, enabled);
+                    state.save_if_modified();
+                    let (cat_id, q, loc_m) = (
+                        state.current_category_id.clone(),
+                        state.search_query.clone(),
+                        state.loc.clone(),
+                    );
+                    drop(state);
+                    if let Some(ui) = weak_ui_menu.upgrade() {
+                        // 搜索结果由得分排序，本开关不影响；搜索态跳过刷新避免列表跳动。
+                        if q.is_empty() {
+                            ui_sync::refresh_items_ui(&ui, &state_menu.borrow(), &cat_id, &q);
+                        }
+                        let key = if enabled {
+                            "Status_UsageSortOn"
+                        } else {
+                            "Status_UsageSortOff"
+                        };
+                        let mut msg = loc_m.borrow().tr(key).to_string();
+                        if !q.is_empty() {
+                            msg.push_str(loc_m.borrow().tr("Tip_UsageSortSearchPending"));
+                        }
+                        ui_sync::show_toast(&ui, msg, false);
+                    }
+                }
                 _ => {}
             }
             return;
@@ -1734,8 +1795,8 @@ pub fn wire_handler(
             };
             if let Some(item) = items.iter().find(|i| i.id == item_id) {
                 let item = item.clone();
-                // 动作映射分发（对齐汉堡菜单模式）：搜索态构建菜单时已排除
-                // MoveUp/MoveDown，无需索引换算与 normal_mode 守卫。
+                // 动作映射分发（对齐汉堡菜单模式）：搜索态/常用优先态构建菜单时
+                // 已排除 MoveUp/MoveDown，无需索引换算与 normal_mode 守卫。
                 let action = item_menu_actions_menu.borrow().get(index as usize).cloned();
                 match action {
                     Some(ItemMenuAction::Edit) => {
@@ -1902,6 +1963,7 @@ pub fn wire_handler(
                     Some(ItemMenuAction::Back) => {
                         let loc_m = state.loc.clone();
                         let searching = !state.search_query.is_empty();
+                        let usage_sort = state.manager.usage_sort_enabled();
                         let cats: Vec<(String, String)> = state
                             .manager
                             .categories()
@@ -1910,7 +1972,8 @@ pub fn wire_handler(
                             .collect();
                         drop(state);
                         let lb = loc_m.borrow();
-                        let (menu_vec, actions) = build_item_menu(&lb, searching, &cats);
+                        let (menu_vec, actions) =
+                            build_item_menu(&lb, searching, usage_sort, &cats);
                         drop(lb);
                         *item_menu_actions_menu.borrow_mut() = actions;
                         if let Some(ui) = weak_ui_menu.upgrade() {
@@ -2598,7 +2661,7 @@ mod tests {
             ("c1".to_string(), "Apps".to_string()),
             ("c2".to_string(), "Games".to_string()),
         ];
-        let (texts, actions) = build_item_menu(&loc, false, &cats);
+        let (texts, actions) = build_item_menu(&loc, false, false, &cats);
         assert_eq!(texts.len(), actions.len(), "文本与动作必须平行");
         // 固定 8 项 + 上移/下移 + 1 个"移动到..."入口 = 11（与分类数无关）
         assert_eq!(texts.len(), 11);
@@ -2623,7 +2686,7 @@ mod tests {
             ("c1".to_string(), "Apps".to_string()),
             ("c2".to_string(), "Games".to_string()),
         ];
-        let (texts, actions) = build_item_menu(&loc, true, &cats);
+        let (texts, actions) = build_item_menu(&loc, true, false, &cats);
         assert_eq!(texts.len(), actions.len());
         // 搜索态隐藏上移/下移：11 - 2 = 9 项
         assert_eq!(texts.len(), 9);
@@ -2638,12 +2701,23 @@ mod tests {
         // 单分类：无可移动目标，折叠入口整体隐藏（含搜索态）
         let loc = Localization::new("zh-CN");
         let cats = vec![("c1".to_string(), "Apps".to_string())];
-        let (texts, actions) = build_item_menu(&loc, false, &cats);
+        let (texts, actions) = build_item_menu(&loc, false, false, &cats);
         assert_eq!(texts.len(), 10, "固定 8 项 + 上移/下移");
         assert!(!actions.iter().any(|a| matches!(a, ItemMenuAction::MoveToMenu)));
-        let (texts_s, actions_s) = build_item_menu(&loc, true, &cats);
+        let (texts_s, actions_s) = build_item_menu(&loc, true, false, &cats);
         assert_eq!(texts_s.len(), 8, "搜索态固定 8 项");
         assert!(!actions_s.iter().any(|a| matches!(a, ItemMenuAction::MoveToMenu)));
+    }
+
+    #[test]
+    fn test_item_menu_build_usage_sort_hides_reorder() {
+        let loc = Localization::new("zh-CN");
+        let cats = vec![("c1".to_string(), "Apps".to_string())];
+        let (texts, actions) = build_item_menu(&loc, false, true, &cats);
+        assert_eq!(texts.len(), 8, "常用优先态隐藏上移/下移：10 - 2 = 8");
+        assert!(!actions
+            .iter()
+            .any(|a| matches!(a, ItemMenuAction::MoveUp | ItemMenuAction::MoveDown)));
     }
 
     #[test]
@@ -2737,6 +2811,7 @@ mod tests {
             drop_handler: None,
             geometry_dirty: false,
             last_geometry_change: None,
+            run_count_dirty: false,
             soft_dirty: false,
             last_soft_change: None,
             pending_run_results: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
@@ -2784,6 +2859,25 @@ mod tests {
         state.borrow_mut().search_query = "a".into();
         assert!(!apply_item_drop(&state, 0, 2), "搜索态拖拽应忽略");
         assert_eq!(state.borrow().manager.items("cat_1").len(), 3, "顺序不变");
+    }
+
+    #[test]
+    fn test_apply_item_drop_ignores_in_usage_sort_mode() {
+        let state = make_drop_state();
+        state
+            .borrow_mut()
+            .manager
+            .config_mut()
+            .extra_set_bool(crate::item_manager::USAGE_SORT_KEY, true);
+        assert!(!apply_item_drop(&state, 0, 2), "常用优先态拖拽应忽略");
+        let order: Vec<String> = state
+            .borrow()
+            .manager
+            .items("cat_1")
+            .iter()
+            .map(|it| it.id.clone())
+            .collect();
+        assert_eq!(order, vec!["i1".to_string(), "i2".to_string(), "i3".to_string()]);
     }
 
     #[test]

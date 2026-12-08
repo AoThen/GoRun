@@ -348,6 +348,7 @@ mod tests {
             drop_handler: None,
             geometry_dirty: false,
             last_geometry_change: None,
+            run_count_dirty: false,
             soft_dirty: false,
             last_soft_change: None,
             pending_run_results: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),

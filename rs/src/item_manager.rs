@@ -11,6 +11,11 @@ use crate::model::{AppConfig, Category, Item};
 /// 条目键为文本原文，逐出后按需重算，无一致性风险）
 const PINYIN_CACHE_MAX: usize = 4096;
 
+/// 分类视图"常用优先"开关键（extra_config；"1"=按打开次数降序显示）。
+/// 默认关闭，保持既有手动拖拽排序语义；启用时显示序与数组序解耦，
+/// 调用方须同步禁用拖拽/上移/下移（与搜索态同策略）。
+pub const USAGE_SORT_KEY: &str = "sort_by_usage";
+
 /// 拼音缓存条目：文本 → （首字母, 全拼）对 + 最近访问序号。None 表示
 /// 不含 CJK。类型别名隔离 clippy type_complexity。
 type PinyinCacheEntry = (Option<(String, String)>, u64);
@@ -52,17 +57,29 @@ impl ItemManager {
         &self.config.data.categories
     }
 
+    /// 分类视图是否按打开次数动态排序（默认关闭，尊重手动排序）。
+    pub fn usage_sort_enabled(&self) -> bool {
+        self.config.extra_get_bool(USAGE_SORT_KEY)
+    }
+
+    /// 分类视图条目（非搜索态）：默认按数组序（=sort_order 序，保留手动排序）；
+    /// 开启"常用优先"后按 run_count 降序，同计数因稳定排序保持数组序。
     pub fn items(&self, category_id: &str) -> Vec<Item> {
-        if category_id.is_empty() {
-            return self.config.data.items.clone();
+        let mut items: Vec<Item> = if category_id.is_empty() {
+            self.config.data.items.clone()
+        } else {
+            self.config
+                .data
+                .items
+                .iter()
+                .filter(|i| i.category_id == category_id)
+                .cloned()
+                .collect()
+        };
+        if self.usage_sort_enabled() {
+            items.sort_by_key(|i| std::cmp::Reverse(i.run_count));
         }
-        self.config
-            .data
-            .items
-            .iter()
-            .filter(|i| i.category_id == category_id)
-            .cloned()
-            .collect()
+        items
     }
 
     /// 全量项目（供 ui_sync 刷新/重建条目模型与集成测试使用）。
@@ -709,6 +726,52 @@ mod tests {
     fn test_search_no_result() {
         let m = make_manager(vec![make_item("a", "Foo", "c1")]);
         assert!(m.search_items("zzz").is_empty());
+    }
+
+    #[test]
+    fn test_items_usage_sort_toggle() {
+        let mut a = make_item("a", "A", "c1");
+        let mut b = make_item("b", "B", "c1");
+        let c = make_item("c", "C", "c1");
+        a.run_count = 3;
+        b.run_count = 7;
+        let mut m = make_manager(vec![a, b, c]);
+
+        assert_eq!(
+            m.items("c1").iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+            vec!["a", "b", "c"],
+            "默认关闭时维持数组序"
+        );
+
+        m.config.extra_set_bool(USAGE_SORT_KEY, true);
+        assert_eq!(
+            m.items("c1").iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+            vec!["b", "a", "c"],
+            "开启后按 run_count 降序，未运行项保持数组序尾部"
+        );
+
+        m.config.extra_set_bool(USAGE_SORT_KEY, false);
+        assert_eq!(
+            m.items("c1").iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+            vec!["a", "b", "c"],
+            "关闭后恢复数组序"
+        );
+    }
+
+    #[test]
+    fn test_items_usage_sort_stable_for_equal_counts() {
+        let mut a = make_item("a", "A", "c1");
+        let mut b = make_item("b", "B", "c1");
+        let c = make_item("c", "C", "c1");
+        a.run_count = 2;
+        b.run_count = 2;
+        let mut m = make_manager(vec![a, b, c]);
+        m.config.extra_set_bool(USAGE_SORT_KEY, true);
+        assert_eq!(
+            m.items("c1").iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+            vec!["a", "b", "c"],
+            "相同 run_count 应保持原数组序（稳定排序）"
+        );
     }
 
     #[test]

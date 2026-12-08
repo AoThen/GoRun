@@ -190,6 +190,7 @@ fn main() {
         drop_handler: None,
         geometry_dirty: false,
         last_geometry_change: None,
+        run_count_dirty: false,
         soft_dirty: false,
         last_soft_change: None,
         pending_run_results: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
@@ -312,6 +313,25 @@ fn main() {
                                     &format!("{}: {}", r.item_name, err_text),
                                 );
                                 ui_sync::show_toast(&ui, msg, true);
+                            }
+                        }
+                        // 常用优先态：run_count 回写改变显示序 → 整表重建（P2-6 条目数
+                        // 不变时保留滚动偏移）。搜索态结果由得分排序，刷新会造成跳动，
+                        // 跳过；重新进入分类时自然刷新。低驻留且窗口隐藏时本 Timer 整体跳过，
+                        // 其他隐藏场景重建一次无害（保证重新显示后顺序已是最新）。
+                        if state_geo.borrow().run_count_dirty {
+                            let (cur, q, usage_sort) = {
+                                let st = state_geo.borrow();
+                                (
+                                    st.current_category_id.clone(),
+                                    st.search_query.clone(),
+                                    st.manager.usage_sort_enabled(),
+                                )
+                            };
+                            state_geo.borrow_mut().run_count_dirty = false;
+                            if usage_sort && q.is_empty() {
+                                let st = state_geo.borrow();
+                                ui_sync::refresh_items_ui(&ui, &st, &cur, &q);
                             }
                         }
                         state_geo.borrow_mut().flush_soft_if_due(false);

@@ -450,6 +450,7 @@ fn setup_app_state(categories: Vec<Category>, items: Vec<Item>) -> Rc<RefCell<Ap
         drop_handler: None,
         geometry_dirty: false,
         last_geometry_change: None,
+        run_count_dirty: false,
         soft_dirty: false,
         last_soft_change: None,
         pending_run_results: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
@@ -1787,6 +1788,10 @@ fn test_run_failure_queued_drain_success_increments_count() {
         .unwrap()
         .run_count;
     assert_eq!(count, 0, "失败运行不应递增运行计数");
+    assert!(
+        !state.borrow().run_count_dirty,
+        "失败结果不应置位排序刷新标志"
+    );
 
     // 成功结果：drain 时回写运行计数
     {
@@ -1810,6 +1815,51 @@ fn test_run_failure_queued_drain_success_increments_count() {
         .unwrap()
         .run_count;
     assert_eq!(count2, 1, "成功结果 drain 后运行计数应 +1");
+    assert!(
+        state.borrow().run_count_dirty,
+        "成功结果应置位排序刷新标志（主 Timer 消费）"
+    );
+}
+
+/// 背景菜单"常用优先"开关：按打开次数动态排序，切换即时刷新列表并持久化偏好。
+#[test]
+fn test_usage_sort_toggle_via_background_menu() {
+    let (cats, mut items) = sample_data();
+    items[1].run_count = 5;
+    let (ui, state) = setup_wired_ui(cats, items);
+    let cat_id = state.borrow().manager.categories()[0].id.clone();
+    state.borrow_mut().current_category_id = cat_id.clone();
+
+    // 初始关闭态：数组序（Notepad 在前）
+    ui.invoke_background_right_clicked(10.0, 10.0);
+    let on_idx = find_context_item_index(&ui, "启用常用优先");
+    ui.invoke_menu_item_selected(on_idx);
+    assert_eq!(
+        state
+            .borrow()
+            .manager
+            .config()
+            .extra_config
+            .get("sort_by_usage")
+            .map(String::as_str),
+        Some("1"),
+        "开关应写入 extra_config（save_if_modified 负责落盘）"
+    );
+    assert_eq!(
+        ui.get_items().row_data(0).unwrap().name.as_str(),
+        "Notepad++",
+        "开启后最常用项应排到首位"
+    );
+
+    // 再次切换关闭：恢复数组序
+    ui.invoke_background_right_clicked(10.0, 10.0);
+    let off_idx = find_context_item_index(&ui, "关闭常用优先");
+    ui.invoke_menu_item_selected(off_idx);
+    assert_eq!(
+        ui.get_items().row_data(0).unwrap().name.as_str(),
+        "Notepad",
+        "关闭后应恢复手动数组序"
+    );
 }
 
 /// 条目热键：有效热键保存后同步注册无失败；清空后空集合同步正常。

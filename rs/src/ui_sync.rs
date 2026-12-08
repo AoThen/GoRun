@@ -422,7 +422,8 @@ pub fn run_item_by_id(state: &Rc<RefCell<AppState>>, item_id: &str) {
 }
 
 /// 消费异步启动结果队列（UI 线程调用，M-5/M-4 共用）：
-/// 成功项回写运行计数并标脏软保存（实际落盘由 flush_soft_if_due 去抖执行）；
+/// 成功项回写运行计数并标脏软保存（实际落盘由 flush_soft_if_due 去抖执行），
+/// 同时置位 run_count_dirty 供主 Timer 在常用优先态下重建条目模型；
 /// 失败项原样返回，由调用方用 loc 组装文案提示。
 pub fn drain_run_results(state: &Rc<RefCell<AppState>>) -> Vec<RunOutcome> {
     let outcomes = state.borrow().pending_run_results.clone();
@@ -438,6 +439,9 @@ pub fn drain_run_results(state: &Rc<RefCell<AppState>>) -> Vec<RunOutcome> {
         if r.success {
             st.manager.increment_run_count(&r.item_id);
             st.save_soft();
+            // 统一置位（主 Timer 与 run_all 完成回调两条 drain 路径均覆盖）；
+            // 消费方按搜索态/可见性决定是否真正重建模型。
+            st.run_count_dirty = true;
         }
     }
     drained

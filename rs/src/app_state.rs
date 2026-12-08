@@ -57,6 +57,9 @@ pub struct AppState {
     pub geometry_dirty: bool,
     /// 最近一次几何变化时刻，用于判断去抖窗口是否已过。
     pub last_geometry_change: Option<std::time::Instant>,
+    /// 运行结果回写了 run_count，分类视图需要整表重建以反映新排序（常用优先态）。
+    /// 由 drain_run_results 置位，主 Timer 在非搜索态/窗口可见时消费并清除。
+    pub run_count_dirty: bool,
     /// 软保存（runCount 等高频非关键写）已标脏但未落盘（M-6 去抖）。
     pub soft_dirty: bool,
     /// 最近一次软保存标脏时刻，用于判断去抖窗口是否已过。
@@ -205,6 +208,7 @@ mod tests {
             drop_handler: None,
             geometry_dirty: false,
             last_geometry_change: None,
+            run_count_dirty: false,
             soft_dirty: false,
             last_soft_change: None,
             pending_run_results: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
