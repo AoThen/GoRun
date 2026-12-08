@@ -123,7 +123,7 @@ impl IconCache {
             .extract_failures
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        if set.insert(item_id) {
+        if set.insert(item_id.to_string()) {
             Self::save_extract_failures(&self.cache_dir, &set);
             log::debug!("Icon extract failure recorded: id={}", item_id);
         }
