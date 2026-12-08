@@ -25,6 +25,9 @@ pub struct RunOutcome {
     pub error: crate::model::RunError,
 }
 
+// 会话状态天然包含多项独立开关（几何/软保存/计数刷新等）；按既有
+// geometry.rs 同类处理，以局部 allow 收敛 clippy 的数量阈值告警。
+#[allow(clippy::struct_excessive_bools)]
 pub struct AppState {
     pub manager: ItemManager,
     pub storage: Storage,
