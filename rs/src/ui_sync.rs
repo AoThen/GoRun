@@ -80,6 +80,9 @@ pub fn spawn_icon_refresh(
             let mut persisted: Vec<(String, String)> = Vec::new();
             for item in &items {
                 let Some(path) = icon_cache.refresh_icon(item) else {
+                    // P1 负缓存：提取失败落盘记录，下次启动不再重复入队提取
+                    //（直至手动刷新图标/编辑条目清除），消除坏目标每次启动重复 spawn
+                    icon_cache.record_extract_failure(&item.id);
                     continue;
                 };
                 let path_str = path.to_string_lossy().to_string();
@@ -300,6 +303,8 @@ pub fn persist_cached_icons(
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             let _ = attempted.remove(&item_id);
+            // P1 负缓存：提取/解码成功并回写 → 清除跨会话失败标记
+            st.icon_cache.clear_extract_failure(&item_id);
         }
         if changed {
             st.save_if_modified();
@@ -627,6 +632,11 @@ fn display_fallback_cache(
 /// 不再每次刷新重复 spawn 提取线程）；标记清除点：提取成功回写
 /// （persist_cached_icons）、编辑条目（handlers）、手动刷新（handlers）。
 fn queue_extraction(state: &AppState, item: &Item, pending: &mut Vec<Item>) {
+    // P1 负缓存（跨会话）：已记录提取失败的条目不再自动入队，直至
+    // 手动刷新图标/编辑条目清除标记。置于会话防抖之前（命中即跳过，省锁）。
+    if state.icon_cache.is_extract_failed(&item.id) {
+        return;
+    }
     queue_extraction_marked(&state.icon_extract_attempted, item, pending);
 }
 

@@ -857,6 +857,10 @@ pub fn wire_handler(
                 let _ = failed.remove(&it.id);
             }
         }
+        // P1 负缓存：手动刷新属显式强制重试，批量清除本分类条目的提取失败标记
+        //（单次锁 + 变更时单次落盘，避免逐条放大文件重写）
+        let fail_ids: Vec<String> = items.iter().map(|it| it.id.clone()).collect();
+        icon_cache.clear_extract_failures_batch(&fail_ids);
         drop(state);
         if let Some(ui) = weak_ui_refresh.upgrade() {
             ui_sync::spawn_icon_refresh(&ui, icon_cache, items, pending);
@@ -1753,6 +1757,16 @@ pub fn wire_handler(
                         let item_name = item.name.clone();
                         let item_target = item.target.clone();
                         let loc_a = state.loc.clone();
+                        // 网页类目标（http/https/ftp/steam/mailto）无本地可执行体，runas
+                        // 提权 verb 对其无效：菜单入口即拦截，不弹确认框、不执行。
+                        if crate::runner::is_url(&item_target) {
+                            let msg = loc_a.borrow().tr("Tip_AdminUrlNotSupported").to_string();
+                            drop(state);
+                            if let Some(ui) = weak_ui_menu.upgrade() {
+                                ui_sync::show_toast(&ui, msg, true);
+                            }
+                            return;
+                        }
                         *pcm_menu.borrow_mut() = Some(ConfirmAction::RunAsAdmin(item_id));
                         drop(state);
                         if let Some(ui) = weak_ui_menu.upgrade() {
@@ -1830,6 +1844,8 @@ pub fn wire_handler(
                                 .unwrap_or_else(|e| e.into_inner());
                             let _ = failed.remove(&item.id);
                         }
+                        // P1 负缓存：手动刷新属显式强制重试，清除该条目提取失败标记
+                        icon_cache.clear_extract_failure(&item.id);
                         drop(state);
                         if let Some(ui) = weak_ui_menu.upgrade() {
                             ui_sync::spawn_icon_refresh(
@@ -2074,6 +2090,16 @@ pub fn wire_handler(
                 )
             };
             if let Some(mut item) = item {
+                // 纵深防御：URL 目标已在菜单入口拦截，此处兜底（防未来入口绕过），
+                // 提示后不执行提权。
+                if crate::runner::is_url(&item.target) {
+                    let loc_m = state_confirm.borrow().loc.clone();
+                    let msg = loc_m.borrow().tr("Tip_AdminUrlNotSupported").to_string();
+                    if let Some(ui) = weak_ui_confirm.upgrade() {
+                        ui_sync::show_toast(&ui, msg, true);
+                    }
+                    return;
+                }
                 // 右键"以管理员运行"是显式提权意图，与条目 run_as_admin 标志无关：
                 // 在克隆副本上强制置位（不落盘），走 run_item_async 的提权路径，
                 // 否则未勾标志的条目右键管理员运行实际只普通启动。
@@ -2416,6 +2442,8 @@ pub fn wire_handler(
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clear();
+            // P1 负缓存：尺寸变化后所有缓存键均变，旧失败标记过期，全量清空
+            st.icon_cache.clear_all_extract_failures();
             st.save_if_modified();
             log::info!("Icon size changed to {}", size);
             st.current_category_id.clone()

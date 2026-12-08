@@ -26,6 +26,7 @@
     "Tip_DelCate": "删除「{0}」分类 ?",
     "Tip_DelItem": "删除项目「{0}」 ?",
     "Tip_DuplicateItem": "该分类下已存在相同目标的项目",
+    "Tip_AdminUrlNotSupported": "网页类目标不支持以管理员身份运行",
     "Tip_DelItemAll": "是否删除「{0}」分类内全部项目 ?",
     "Tip_DelVirtualFolder": "删除虚拟文件夹「{0}」 ?",
     "Tip_DelVirtualFolderAll": "是否删除「{0}」虚拟文件夹内全部项目 ?",

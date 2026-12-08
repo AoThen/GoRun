@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -52,6 +52,11 @@ pub struct IconCache {
     images: Arc<Mutex<HashMap<u64, CachedImage>>>,
     /// LRU 访问序号（单调递增，Atomic 满足跨提取线程的存取）。
     seq: Arc<std::sync::atomic::AtomicU64>,
+    /// P1 负缓存：图标提取（refresh_icon）已失败过的条目 id，落盘
+    /// `<cache_dir>/extraction_failures.json` 跨会话持久化。启动命中这些 id
+    /// 不再自动入队提取（直至手动刷新图标/编辑条目清除），消除坏目标
+    /// 每次启动重复 spawn 提取线程。
+    extract_failures: Arc<Mutex<HashSet<String>>>,
 }
 
 // 锁恢复说明：images/item_keys 均为可丢弃可重建的缓存（解码失败/缺失即重新读盘），
@@ -71,10 +76,98 @@ impl IconCache {
         let _ = fs::create_dir_all(&dir);
         log::info!("IconCache initialized: dir={:?}", dir);
         IconCache {
-            cache_dir: dir,
+            cache_dir: dir.clone(),
             item_keys: Arc::new(Mutex::new(HashMap::new())),
             images: Arc::new(Mutex::new(HashMap::new())),
             seq: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            extract_failures: Arc::new(Mutex::new(Self::load_extract_failures(&dir))),
+        }
+    }
+
+    /// P1 负缓存加载：读回提取失败条目 id 集合。文件缺失/损坏/解析失败 →
+    /// 空集（损失仅退化到重新提取，自愈不致命）。
+    fn load_extract_failures(dir: &Path) -> HashSet<String> {
+        match fs::read_to_string(dir.join("extraction_failures.json")) {
+            Ok(s) => serde_json::from_str(&s).unwrap_or_default(),
+            Err(_) => HashSet::new(),
+        }
+    }
+
+    /// P1 负缓存持久化（JSON 数组）。缓存文件：写失败/丢失仅退化到重新提取，
+    /// 不阻断启动。
+    fn save_extract_failures(dir: &Path, set: &HashSet<String>) {
+        let json = match serde_json::to_string(set) {
+            Ok(j) => j,
+            Err(e) => {
+                log::warn!("Failed to serialize extraction_failures: {}", e);
+                return;
+            }
+        };
+        let path = dir.join("extraction_failures.json");
+        if let Err(e) = fs::write(&path, json) {
+            log::warn!("Failed to write extraction_failures.json: {}", e);
+        }
+    }
+
+    /// P1 负缓存：该条目是否已记录提取失败（跨会话）。
+    pub fn is_extract_failed(&self, item_id: &str) -> bool {
+        self.extract_failures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(item_id)
+    }
+
+    /// P1 负缓存：记录该条目提取失败并落盘。仅在集合实际变化时写文件。
+    pub fn record_extract_failure(&self, item_id: &str) {
+        let mut set = self
+            .extract_failures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if set.insert(item_id) {
+            Self::save_extract_failures(&self.cache_dir, &set);
+            log::debug!("Icon extract failure recorded: id={}", item_id);
+        }
+    }
+
+    /// P1 负缓存：清除该条目失败标记（编辑/刷新/成功回写时调用）并落盘。
+    pub fn clear_extract_failure(&self, item_id: &str) {
+        let mut set = self
+            .extract_failures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if set.remove(item_id) {
+            Self::save_extract_failures(&self.cache_dir, &set);
+        }
+    }
+
+    /// P1 负缓存：清除全部失败标记（改图标尺寸后缓存键全变、旧标记过期）并落盘。
+    pub fn clear_all_extract_failures(&self) {
+        let mut set = self
+            .extract_failures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if !set.is_empty() {
+            set.clear();
+            Self::save_extract_failures(&self.cache_dir, &set);
+        }
+    }
+
+    /// P1 负缓存：批量清除多个条目的失败标记（单次锁、集合实际变化时单次落盘）。
+    /// 供"手动刷新整分类"等批量场景使用——逐条调 clear_extract_failure 会在 UI
+    /// 线程按失败条目数放大文件重写次数。
+    pub fn clear_extract_failures_batch(&self, item_ids: &[String]) {
+        let mut set = self
+            .extract_failures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut changed = false;
+        for id in item_ids {
+            if set.remove(id) {
+                changed = true;
+            }
+        }
+        if changed {
+            Self::save_extract_failures(&self.cache_dir, &set);
         }
     }
 
@@ -189,6 +282,8 @@ impl IconCache {
     pub fn delete_cache(&self, item: &Item) {
         // 内存缓存同步失效（旧键已随 item_keys 移除；新键待下次读盘回填）
         self.invalidate_image(item);
+        // P1 负缓存：条目删除/编辑会清缓存，顺带清除失败标记（下次提取重新允许）
+        self.clear_extract_failure(&item.id);
         // 编辑图标/目标/索引后缓存键变化，旧键文件按映射表清理（无界增长修复）
         if let Some(old_name) = self
             .item_keys

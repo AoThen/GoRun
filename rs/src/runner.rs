@@ -525,11 +525,14 @@ fn shell_execute(
         } else {
             let error_code = unsafe { GetLastError() };
 
-            if admin && error_code.0 == 1223 {
+            // 1223（ERROR_CANCELLED）：用户取消了 UAC 提示框——提权路径（runas verb）
+            // 与普通路径均可能触发（目标 exe 自带 requireAdministrator manifest 时，
+            // open verb 启动同样弹 UAC），统一归 Cancelled 而非"未知错误"。
+            if error_code.0 == 1223 {
                 return RunResult {
                     success: false,
                     error: RunError::Cancelled,
-                    error_message: "用户取消了提权请求".to_string(),
+                    error_message: get_error_message(&RunError::Cancelled),
                 };
             }
 
