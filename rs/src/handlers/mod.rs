@@ -2073,7 +2073,11 @@ pub fn wire_handler(
                     state.search_query.clone(),
                 )
             };
-            if let Some(item) = item {
+            if let Some(mut item) = item {
+                // 右键"以管理员运行"是显式提权意图，与条目 run_as_admin 标志无关：
+                // 在克隆副本上强制置位（不落盘），走 run_item_async 的提权路径，
+                // 否则未勾标志的条目右键管理员运行实际只普通启动。
+                item.run_as_admin = true;
                 // M-5：异步执行（UAC 弹窗期间不冻结界面），结果经队列回 UI 线程
                 // 回写计数/提示（与单击/右键运行同管线）。
                 ui_sync::run_item_async(&state_confirm, item, search_query);
