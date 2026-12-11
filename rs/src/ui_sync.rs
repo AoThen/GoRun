@@ -266,6 +266,60 @@ fn spawn_custom_icon_decode(
         });
     });
 }
+
+/// 预热候选谓词（可测）：仅"磁盘缓存为唯一像素来源"的条目才预热——
+/// 无自定义源（icon_path 空）或非门控格式源（exe/dll/gif 等，刷新路径同样
+/// 只走磁盘缓存/提取）。门控格式自定义源（png/jpg/ico/bmp）属自定义解码
+/// 队列领域：其磁盘缓存文件可能是上一会话源解码失败时的提取兜底产物，
+/// 若预热解码它再回填，会与自定义解码线程回填的源图像同键异内容竞争
+/// （后写者胜，旧提取图标"粘住"显示），必须排除。
+fn warm_up_candidate(item: &Item) -> bool {
+    item.icon_path.is_empty() || !image_source_extension(&item.icon_path)
+}
+
+/// 启动图标预热（仅 decode 回填，不做提取）：后台线程对全部条目中
+/// "内存缓存未命中但磁盘缓存已存在"的项解码并回填内存缓存——用户切到任意
+/// 分类时直接命中内存缓存即时显示图标，避免首次切换时"占位空白→图标逐张
+/// 浮现"的异步解码过程。
+///
+/// 设计取舍：
+/// - 只做 decode 回填、不做提取：切换卡顿主因是"磁盘缓存已落盘但未解码入
+///   内存"（正常使用过一轮后绝大多数条目满足）；无磁盘缓存的条目（新增/
+///   坏目标）由 P1 负缓存 + 会话防抖管理，首次切到时经提取队列一次性触发，
+///   行为与现状一致；
+/// - 不引用 AppState/UI（IconCache Clone 跨线程），不触碰跨线程防抖集合
+///   （icon_extract_attempted 非 Arc）；
+/// - 候选经 warm_up_candidate 过滤掉门控自定义源后，剩余条目与刷新路径
+///   （display_fallback_cache）解码的是同一磁盘文件，重复解码幂等（同文件
+///   同像素），无同键异内容竞争；
+/// - 损坏缓存的自愈（移除+重提取）复用 spawn_icon_decode 既有语义；解码成功
+///   登记 pending_icon_paths，由周期 Timer 的 persist_cached_icons 消费回写
+///   cachedIcon 并整表刷新点亮当前视图。
+pub fn spawn_warm_up_icons(
+    icon_cache: IconCache,
+    items: Vec<Item>,
+    pending_icon_paths: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
+) {
+    if items.is_empty() {
+        return;
+    }
+    std::thread::spawn(move || {
+        // 候选收集在后台线程做（含 fallback_cache_path 的 stat）——UI 线程
+        // 启动时仅登记任务，避免网络盘大量 stat 阻塞首屏。
+        let jobs: Vec<(Item, String)> = items
+            .iter()
+            .filter(|item| warm_up_candidate(item) && icon_cache.cached_image(item).is_none())
+            .filter_map(|item| fallback_cache_path(&icon_cache, item).map(|p| (item.clone(), p)))
+            .collect();
+        log::info!(
+            "Icon warm-up: {} candidate decode job(s) of {} total item(s)",
+            jobs.len(),
+            items.len()
+        );
+        spawn_icon_decode(icon_cache, jobs, pending_icon_paths);
+    });
+}
+
 /// 把后台提取出的图标缓存路径回写到项目模型并落盘（P0）。
 /// 必须调用方持有主线程状态；提取线程只负责产出路径，写模型留在事件循环内。
 /// 有回写时整表重建条目模型：软件渲染器对 set_row_data 的图片更新可能不重绘
@@ -506,44 +560,34 @@ pub fn refresh_items_ui(ui: &MainWindow, state: &AppState, category_id: &str, qu
         .map(|item| {
             // P1-2 统一图标决策链：
             // 1) 内存像素缓存命中（本会话提取线程回写/此前解码）→ 直接显示；
-            // 2) 自定义图标源可解码（png/jpg/...）→ 显示源本身（最保真；手改
-            //    iconPath 也不会被 stale 缓存遮挡——缓存键含 iconPath 自动失效）；
-            // 3) 源不可解码（exe/dll 自定义源）或无自定义源 → 按键取磁盘缓存
+            // 2) 自定义图标源为门控格式（png/jpg/...）→ 后台解码显示源本身（最保真；
+            //    手改 iconPath 也不会被 stale 缓存遮挡——缓存键含 iconPath 自动失效）；
+            // 3) 源非门控格式（exe/dll/gif 等）或无自定义源 → 按键取磁盘缓存
             //    （restored 键校验 / get 键命中），解码入后台队列（L-11）；
             // 4) 缓存缺失或损坏 → 入异步提取队列（会话级防抖），本次显示空白。
             let image = if let Some(buffer) = state.icon_cache.cached_image(item) {
                 slint::Image::from_rgba8(buffer)
-            } else if !item.icon_path.is_empty() {
-                if image_source_extension(&item.icon_path) {
-                    if is_custom_decode_failed(&state.icon_custom_decode_failed, &item.id) {
-                        // M4：本会话解码已失败（损坏源/慢速网络盘）：不再每轮
-                        // 同步重试，直接走提取兜底；可经右键"刷新图标"清除标记后重试。
-                        display_fallback_cache(state, item, &mut pending, &mut decode_jobs)
-                    } else {
-                        // M4：自定义图标源后台解码（UI 线程仅登记任务、显示占位），
-                        // 避免网络盘/大图阻塞首屏。不写 cachedIcon——用户源路径
-                        // 不是 icons/ 目录缓存键路径，入 cachedIcon 违反启动键校验
-                        // 语义且污染配置；解码完成经事件循环回填内存缓存并更新行。
-                        custom_decode_jobs.push(item.clone());
-                        slint::Image::default()
-                    }
+            } else if !item.icon_path.is_empty() && image_source_extension(&item.icon_path) {
+                if is_custom_decode_failed(&state.icon_custom_decode_failed, &item.id) {
+                    // M4：本会话解码已失败（损坏源/慢速网络盘）：不再每轮
+                    // 同步重试，直接走提取兜底；可经右键"刷新图标"清除标记后重试。
+                    display_fallback_cache(state, item, &mut pending, &mut decode_jobs)
                 } else {
-                    match crate::background::decode(&item.icon_path) {
-                        Some(decoded) => {
-                            state.icon_cache.store_image(item, decoded.buffer.clone());
-                            slint::Image::from_rgba8(decoded.buffer)
-                        }
-                        None => {
-                            // 自定义源非门控图像格式（exe/dll 等）：转磁盘缓存/提取兜底。
-                            log::debug!(
-                                "Custom icon source not decodable ({:?}), falling back",
-                                item.icon_path
-                            );
-                            display_fallback_cache(state, item, &mut pending, &mut decode_jobs)
-                        }
-                    }
+                    // M4：自定义图标源后台解码（UI 线程仅登记任务、显示占位），
+                    // 避免网络盘/大图阻塞首屏。不写 cachedIcon——用户源路径
+                    // 不是 icons/ 目录缓存键路径，入 cachedIcon 违反启动键校验
+                    // 语义且污染配置；解码完成经事件循环回填内存缓存并更新行。
+                    custom_decode_jobs.push(item.clone());
+                    slint::Image::default()
                 }
             } else {
+                // M4：非门控格式自定义源（exe/dll/gif/webp/无扩展名等）或无自定义源：
+                // 直接走磁盘缓存/提取兜底。image crate 仅启用 png/jpeg/ico/bmp，
+                // 此类源解码必失败（仅"无扩展名且内容为图像"的极罕见源退化为
+                // 提取兜底图标），且 exe/dll 图标本就靠提取路径获取——不再在 UI
+                // 线程同步尝试 background::decode（文件 I/O + 格式猜测且无会话防抖，
+                // 每次切换分类/搜索刷新/整表刷新都对每条此类条目重复读文件，
+                // 网络盘直接卡 UI）。
                 display_fallback_cache(state, item, &mut pending, &mut decode_jobs)
             };
             ItemModel {
@@ -910,5 +954,24 @@ mod tests {
         assert!(!image_source_extension("C:\\pics\\a.webp"));
         assert!(!image_source_extension("C:\\pics\\noext"));
         assert!(!image_source_extension(""));
+    }
+
+    /// 预热候选谓词：门控格式自定义源被排除（其解码属自定义解码队列领域，
+    /// 预热解码磁盘缓存会与其同键异内容竞争）；无源/非门控源是候选。
+    #[test]
+    fn test_warm_up_candidate() {
+        let mut item = Item {
+            id: "w1".into(),
+            ..Default::default()
+        };
+        assert!(warm_up_candidate(&item), "无自定义源 → 候选");
+        item.icon_path = "C:\\app\\a.exe".into();
+        assert!(warm_up_candidate(&item), "非门控源（exe）→ 候选");
+        item.icon_path = "C:\\pics\\a.gif".into();
+        assert!(warm_up_candidate(&item), "未启用格式（gif）→ 候选");
+        item.icon_path = "C:\\pics\\noext".into();
+        assert!(warm_up_candidate(&item), "无扩展名 → 候选（刷新路径同样只走磁盘缓存/提取）");
+        item.icon_path = "C:\\pics\\a.png".into();
+        assert!(!warm_up_candidate(&item), "门控源（png）排除，避免同键异内容竞争");
     }
 }

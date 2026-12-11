@@ -495,6 +495,18 @@ fn main() {
 
     ui_sync::refresh_items_ui(&ui, &state.borrow(), &current_category_id, "");
 
+    // 启动图标预热（仅 decode 回填，不做提取）：后台线程解码已落盘的磁盘缓存
+    // 图标并回填内存缓存，切到任意分类时即时显示；无缓存条目维持首次访问时
+    // 的提取流程（见 spawn_warm_up_icons 文档）。
+    {
+        let st = state.borrow();
+        ui_sync::spawn_warm_up_icons(
+            st.icon_cache.clone(),
+            st.manager.all_items(),
+            st.pending_icon_paths.clone(),
+        );
+    }
+
     if let Some(corrupt_path) = &corrupt_quarantined {
         let msg = loc
             .borrow()
