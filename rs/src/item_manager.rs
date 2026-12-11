@@ -91,7 +91,12 @@ impl ItemManager {
     /// 避免每次搜索按键对每个汉字项重算 lazy_pinyin。
     /// H3：命中刷新 LRU 序号；插入超限逐出最久未用单项（扫描
     /// O(PINYIN_CACHE_MAX)，仅满时插入触发，微秒级）。
+    /// q 为已清洗查询（strip_separators）；空查询直接 false——空串 contains
+    /// 恒真，会误命中全部含 CJK 条目（查询 "--" 清洗后即为空）。
     fn pinyin_match(&self, text: &str, q: &str) -> bool {
+        if q.is_empty() {
+            return false;
+        }
         let entry = {
             let mut cache = self.pinyin_cache.borrow_mut();
             match cache.get_mut(text) {
@@ -137,6 +142,10 @@ impl ItemManager {
         if q_trim.is_empty() {
             return self.config.data.items.clone();
         }
+        // 拼音比对专用查询：丢弃分隔符（空格/标点/连字符等）与汉字，仅留
+        // ASCII 字母数字小写——与 pinyin_initial/pinyin_full 的生成规则对称。
+        // 原始子串匹配（name/keywords/target）仍用原 q，支持名称原文含空格搜索。
+        let q_py = strip_separators(&q);
         let mut scored: Vec<(Item, i32)> = self
             .config
             .data
@@ -151,9 +160,10 @@ impl ItemManager {
                 let matched = name_l.contains(&q)
                     || kw_l.contains(&q)
                     || target_l.contains(&q)
-                    // 拼音匹配（P2 #1/#2 + P1-9）：按文本缓存拼音对，避免每次搜索逐字符重算
-                    || self.pinyin_match(&item.name, &q)
-                    || self.pinyin_match(&item.keywords, &q);
+                    // 拼音匹配（P2 #1/#2 + P1-9）：按文本缓存拼音对，避免每次搜索逐字符重算；
+                    // 比对用清洗后的 q_py（丢弃分隔符，"wx gzh"/"wxgzh" 等效命中 "微信 公众号"）
+                    || self.pinyin_match(&item.name, &q_py)
+                    || self.pinyin_match(&item.keywords, &q_py);
                 if !matched {
                     return None;
                 }
@@ -598,13 +608,17 @@ fn contains_cjk(s: &str) -> bool {
     s.chars().any(is_cjk)
 }
 
-/// 取文本的拼音首字母（非汉字保留原字符小写）。
+/// 取文本的拼音首字母。汉字取拼音首字母；非汉字仅保留 ASCII 字母数字
+/// （小写），空格/标点/连字符等分隔符丢弃——"微信-公众号"→"wxgzh"，
+/// 分隔符不再破坏缩写匹配；与 strip_separators（查询侧）规则对称。
 fn pinyin_initial(text: &str) -> String {
     use pinyin::ToPinyin;
     let mut out = String::new();
     for ch in text.chars() {
         if !is_cjk(ch) {
-            out.push(ch.to_ascii_lowercase());
+            if ch.is_ascii_alphanumeric() {
+                out.push(ch.to_ascii_lowercase());
+            }
             continue;
         }
         if let Some(p) = ch.to_pinyin() {
@@ -624,13 +638,16 @@ fn pinyin_pair(text: &str) -> Option<(String, String)> {
     Some((pinyin_initial(text), pinyin_full(text)))
 }
 
-/// 取文本的完整拼音（多音字取第一个读音，非汉字保留原字符小写）。
+/// 取文本的完整拼音（多音字取第一个读音）。非汉字仅保留 ASCII 字母数字
+/// （小写），分隔符丢弃——与 pinyin_initial / strip_separators 规则对称。
 fn pinyin_full(text: &str) -> String {
     use pinyin::ToPinyin;
     let mut out = String::new();
     for ch in text.chars() {
         if !is_cjk(ch) {
-            out.push(ch.to_ascii_lowercase());
+            if ch.is_ascii_alphanumeric() {
+                out.push(ch.to_ascii_lowercase());
+            }
             continue;
         }
         if let Some(p) = ch.to_pinyin() {
@@ -638,6 +655,17 @@ fn pinyin_full(text: &str) -> String {
         }
     }
     out
+}
+
+/// 拼音查询侧清洗：仅保留 ASCII 字母数字并转小写，丢弃空格/标点/连字符等
+/// 分隔符与汉字（汉字在名称侧已转拼音字母，查询中的汉字走子串匹配路径）。
+/// 生成侧（pinyin_initial/pinyin_full）与本函数必须保持同一保留规则，
+/// 否则匹配错位。
+fn strip_separators(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
 }
 
 /// F8/URL 拖入：读取 .url 快捷方式文件（[InternetShortcut]）中的 URL= 行。
@@ -1188,9 +1216,81 @@ mod tests {
     fn test_pinyin_initial_full() {
         assert_eq!(pinyin_initial("计算器"), "jsq");
         assert!(pinyin_full("计算器").contains("jisuanqi"));
-        // 非汉字原样
+        // 非汉字仅保留 ASCII 字母数字（小写）
         assert_eq!(pinyin_initial("Abc"), "abc");
         assert_eq!(pinyin_full("Abc"), "abc");
+        // 分隔符（连字符/空格）丢弃，缩写串不被打断
+        assert_eq!(pinyin_initial("微信-公众号"), "wxgzh");
+        assert_eq!(pinyin_initial("微信 公众号"), "wxgzh");
+        assert!(pinyin_full("微信-公众号").contains("weixingongzhonghao"));
+        // 中英混合：英文字母保留 + 汉字转拼音
+        assert_eq!(pinyin_initial("Chrome 浏览器"), "chromellq");
+    }
+
+    #[test]
+    fn test_strip_separators_symmetric_with_generation() {
+        // 查询侧清洗与生成侧保留规则必须对称
+        assert_eq!(strip_separators("wx-gzh"), "wxgzh");
+        assert_eq!(strip_separators("Wx Gzh"), "wxgzh");
+        assert_eq!(strip_separators("--"), "");
+        assert_eq!(strip_separators("微信"), "");
+    }
+
+    #[test]
+    fn test_pinyin_search_with_separator() {
+        let mut m = make_manager(vec![]);
+        let mut it = make_item("py2", "微信-公众号", "c1");
+        it.target = "c1".into(); // 中性 target，避免 target 子串匹配干扰断言
+        it.keywords = String::new();
+        m.config.data.items.push(it);
+        // 缩写（丢弃连字符后连续）命中
+        let res = m.search_items("wxgzh");
+        assert_eq!(res.len(), 1, "wxgzh 应命中 微信-公众号");
+        assert_eq!(res[0].id, "py2");
+        // 全拼（丢弃连字符后连续）命中
+        let res = m.search_items("weixingongzhonghao");
+        assert_eq!(res.len(), 1, "整体全拼应命中");
+        // 查询含分隔符（清洗后等效）
+        let res = m.search_items("wx gzh");
+        assert_eq!(res.len(), 1, "wx gzh 清洗后应等效 wxgzh");
+        let res = m.search_items("wx-gzh");
+        assert_eq!(res.len(), 1, "wx-gzh 清洗后应等效 wxgzh");
+    }
+
+    #[test]
+    fn test_pinyin_search_separator_does_not_match_unrelated() {
+        // 缩写应区分词序：jsq 不命中 "微信-公众号"
+        let mut m = make_manager(vec![]);
+        let mut it = make_item("py3", "微信-公众号", "c1");
+        it.target = "c1".into();
+        m.config.data.items.push(it);
+        assert!(m.search_items("gzhwx").is_empty(), "缩写词序不同不应命中");
+    }
+
+    #[test]
+    fn test_pinyin_search_all_separator_query_no_pinyin_hit() {
+        // 空清洗守卫：查询全为分隔符/汉字时拼音比对不得误命中
+        let mut m = make_manager(vec![]);
+        let mut it = make_item("py4", "计算器", "c1");
+        it.target = "c1".into();
+        m.config.data.items.push(it);
+        // "--" 清洗后为空：拼音不误命中，原始子串匹配也失败
+        assert!(m.search_items("--").is_empty(), "全分隔符查询不应命中");
+        // "微信"（汉字）拼音串为拼音字母，汉字查询走子串匹配：不命中 计算器
+        assert!(m.search_items("微信").is_empty());
+        // 对照：正常缩写命中
+        assert_eq!(m.search_items("jsq").len(), 1);
+    }
+
+    #[test]
+    fn test_pinyin_search_mixed_query_cleaned() {
+        // 中英混合查询：汉字在查询侧被丢弃（q_py 仅留 ASCII 字母数字），
+        // "jsq计" 等效 "jsq" 命中 计算器（召回增强，固定该行为）
+        let mut m = make_manager(vec![]);
+        let mut it = make_item("py5", "计算器", "c1");
+        it.target = "c1".into();
+        m.config.data.items.push(it);
+        assert_eq!(m.search_items("jsq计").len(), 1, "jsq计 清洗后应等效 jsq");
     }
 
     #[test]
