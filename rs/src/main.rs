@@ -9,9 +9,9 @@
 #![windows_subsystem = "windows"]
 
 pub use GoRun::{
-    app_state, clipboard, config, drop_handler, fileops, geometry, handlers, hotkey,
-    icon_cache, item_manager, localization, logger, model, platform, runner, storage, tray,
-    tray_ui, ui_sync, util, CategoryModel, EditDialog, ItemModel, MainWindow,
+    app_state, clipboard, config, drop_handler, fileops, fullscreen_dnd, geometry, handlers,
+    hotkey, icon_cache, item_manager, localization, logger, model, platform, runner, storage,
+    tray, tray_ui, ui_sync, util, CategoryModel, EditDialog, ItemModel, MainWindow,
 };
 
 use std::cell::RefCell;
@@ -137,6 +137,8 @@ fn main() {
     let low_resident = app_config.extra_get_bool("low_resident");
     // P3-11 F7 自动隐藏初值（须先于 ItemManager::new 取走 app_config 前读好）
     let auto_hide = app_config.extra_get_bool("auto_hide");
+    // 全屏勿扰初值：运行时标志镜像在 fullscreen_dnd 模块（热键/托盘消费线程可达）
+    fullscreen_dnd::set_enabled(app_config.extra_get_bool(fullscreen_dnd::DND_KEY));
     // P2-3：提前创建 loc，以便用当前语言重命名首启默认分类
     let loc = Rc::new(RefCell::new(localization::Localization::new(lang_code)));
     if created_default_cat {
@@ -388,6 +390,12 @@ fn main() {
                         if ui.window().is_visible() && !ui.window().is_minimized() {
                             let _ = ui.hide();
                         } else {
+                            // 全屏勿扰：前台全屏应用时抑制唤醒（隐藏路径不受拦截）
+                            if fullscreen_dnd::should_suppress_show(drop_handler::try_get_hwnd(&ui))
+                            {
+                                log::debug!("Fullscreen DND: hotkey wake suppressed");
+                                return;
+                            }
                             let _ = ui.show();
                             geometry::bring_to_front(&ui);
                         }

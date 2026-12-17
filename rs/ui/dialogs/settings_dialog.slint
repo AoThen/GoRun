@@ -28,6 +28,9 @@ export component SettingsDialog {
     in property <int> font-family-index: 0;
     in property <string> auto-hide-label: "";
     in property <bool> auto-hide-enabled: false;
+    // 全屏勿扰：前台全屏应用时抑制窗口显示（即时生效，无需重启）
+    in property <string> dnd-label: "";
+    in property <bool> dnd-enabled: false;
     in property <bool> has-background: false;
     in property <bool> bg-dim-enabled: true;
     in property <float> bg-dim-percent: 35;
@@ -49,6 +52,7 @@ export component SettingsDialog {
     callback font-size-changed(index: int);
     callback font-family-changed(label: string);
     callback auto-hide-toggled(enabled: bool);
+    callback dnd-toggled(enabled: bool);
     callback close();
 
     visible: root.dialog-visible;
@@ -300,6 +304,15 @@ export component SettingsDialog {
                             checked: root.auto-hide-enabled;
                             toggled => {
                                 root.auto-hide-toggled(self.checked);
+                            }
+                        }
+
+                        // 全屏勿扰：前台全屏应用时抑制窗口显示（即时生效，无需重启）
+                        CheckBox {
+                            text: root.dnd-label;
+                            checked: root.dnd-enabled;
+                            toggled => {
+                                root.dnd-toggled(self.checked);
                             }
                         }
                     }

@@ -1525,6 +1525,40 @@ fn test_settings_auto_hide_toggled_updates_flag() {
     );
 }
 
+/// 设置页：全屏勿扰开关同步写 extra_config 与运行时共享标志（模块静态镜像）。
+#[test]
+fn test_settings_dnd_toggled_updates_flag() {
+    let (cats, items) = sample_data();
+    let (ui, state) = setup_wired_ui(cats, items);
+
+    ui.invoke_settings_dnd_toggled(true);
+    {
+        let st = state.borrow();
+        assert!(GoRun::fullscreen_dnd::is_enabled(), "开启后共享标志应为 true");
+        assert_eq!(
+            st.manager
+                .config()
+                .extra_config
+                .get("fullscreen_dnd")
+                .map(String::as_str),
+            Some("1"),
+            "开启后 extra_config 应记录 1"
+        );
+    }
+
+    ui.invoke_settings_dnd_toggled(false);
+    let st = state.borrow();
+    assert!(!GoRun::fullscreen_dnd::is_enabled());
+    assert_eq!(
+        st.manager
+            .config()
+            .extra_config
+            .get("fullscreen_dnd")
+            .map(String::as_str),
+        Some("0")
+    );
+}
+
 // ===== 设置页全局快捷键行（settings_hotkey_apply） =====
 
 /// 设置页全局快捷键：非法串拒绝——配置保持旧键，行内展示格式错误消息。

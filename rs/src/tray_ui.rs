@@ -28,6 +28,13 @@ pub fn start_tray_handler(
                     let weak = ui_weak.clone();
                     slint::invoke_from_event_loop(move || {
                         if let Some(ui) = weak.upgrade() {
+                            // 全屏勿扰：前台全屏应用时抑制显示
+                            if crate::fullscreen_dnd::should_suppress_show(
+                                crate::drop_handler::try_get_hwnd(&ui),
+                            ) {
+                                log::debug!("Fullscreen DND: tray show suppressed");
+                                return;
+                            }
                             if crate::tray::is_follow_mouse() {
                                 crate::geometry::position_at_cursor(&ui);
                             }
@@ -55,6 +62,13 @@ pub fn start_tray_handler(
                             if ui.window().is_visible() {
                                 let _ = ui.hide();
                             } else {
+                                // 全屏勿扰：前台全屏应用时抑制显示（隐藏分支不受拦截）
+                                if crate::fullscreen_dnd::should_suppress_show(
+                                    crate::drop_handler::try_get_hwnd(&ui),
+                                ) {
+                                    log::debug!("Fullscreen DND: tray toggle suppressed");
+                                    return;
+                                }
                                 if crate::tray::is_follow_mouse() {
                                     crate::geometry::position_at_cursor(&ui);
                                 }
@@ -147,6 +161,7 @@ pub fn apply_localized_texts(ui: &MainWindow, loc: &Rc<RefCell<Localization>>, _
     ui.set_settings_close(lb.tr("Dlg_Close").into());
     ui.set_settings_log_label(lb.tr("Dlg_Log_Level").into());
     ui.set_settings_auto_hide_label(lb.tr("Dlg_Auto_Hide").into());
+    ui.set_settings_dnd_label(lb.tr("SSTR_010004").into());
     // 设置页全局快捷键行：标签/应用按钮/格式提示
     ui.set_settings_hotkey_label(lb.tr("Dlg_Hotkey").into());
     ui.set_settings_hotkey_apply_text(lb.tr("Btn_Apply").into());

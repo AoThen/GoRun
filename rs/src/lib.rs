@@ -9,6 +9,7 @@ pub mod clipboard;
 pub mod config;
 pub mod drop_handler;
 pub mod fileops;
+pub mod fullscreen_dnd;
 pub mod geometry;
 pub mod handlers;
 pub mod hotkey;

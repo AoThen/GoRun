@@ -777,6 +777,20 @@ pub fn wire_handler(
             log::info!("Auto hide toggled: {}", enabled);
         });
     }
+    // 全屏勿扰开关：写 extra_config 落盘 + 刷新运行时共享标志（镜像在
+    // fullscreen_dnd 模块，热键/托盘消费线程可达，切换即时生效）
+    {
+        let state_dnd = state.clone();
+        ui.on_settings_dnd_toggled(move |enabled| {
+            let mut st = state_dnd.borrow_mut();
+            st.manager
+                .config_mut()
+                .extra_set_bool(crate::fullscreen_dnd::DND_KEY, enabled);
+            st.save_if_modified();
+            crate::fullscreen_dnd::set_enabled(enabled);
+            log::info!("Fullscreen DND toggled: {}", enabled);
+        });
+    }
     // 设置页：应用全局快捷键（文本校验 → 重注册 → 持久化；注册失败回滚旧键，
     // 与导入配置/汉堡菜单改键同构，复用 config_io::apply_global_hotkey）。
     // 输入框仅存草稿：点「应用」或回车才提交；关闭设置页不提交。
@@ -1493,6 +1507,7 @@ pub fn wire_handler(
                     _ => 0,
                 };
                 let auto_hide = cfg.extra_get_bool("auto_hide");
+                let dnd = cfg.extra_get_bool(crate::fullscreen_dnd::DND_KEY);
                 let icon_size_index = match cfg.extra_config.get("icon_size").map(|s| s.as_str()) {
                     Some("32") => 0,
                     Some("64") => 2,
@@ -1515,6 +1530,7 @@ pub fn wire_handler(
                 ui.set_settings_icon_size_index(icon_size_index);
                 ui.set_settings_font_size_index(font_size_index);
                 ui.set_settings_auto_hide(auto_hide);
+                ui.set_settings_dnd(dnd);
                 // 全局快捷键行：回填当前生效键并清空校验消息（每次打开读取最新值）
                 ui.set_settings_hotkey_text(hotkey_text.into());
                 ui.set_settings_hotkey_msg("".into());

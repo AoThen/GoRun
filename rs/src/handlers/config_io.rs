@@ -8,13 +8,14 @@ use std::rc::Rc;
 use crate::app_state::AppState;
 use crate::MainWindow;
 
-/// 导入配置时保留的会话偏好键（语言/跟随鼠标/自动隐藏/低驻留）。
+/// 导入配置时保留的会话偏好键（语言/跟随鼠标/自动隐藏/低驻留/全屏勿扰）。
 /// 这些属于当前会话运行状态，不应被导入文件整体覆盖。
-const SESSION_PREF_KEYS: [&str; 4] = [
+const SESSION_PREF_KEYS: [&str; 5] = [
     "language",
     "follow_mouse",
     "auto_hide",
     "low_resident",
+    crate::fullscreen_dnd::DND_KEY,
 ];
 
 pub(crate) fn session_pref_keys() -> &'static [&'static str] {
@@ -245,11 +246,12 @@ mod tests {
     #[test]
     fn test_session_pref_keys_complete() {
         let keys = session_pref_keys();
-        assert_eq!(keys.len(), 4);
+        assert_eq!(keys.len(), 5);
         assert!(keys.contains(&"language"));
         assert!(keys.contains(&"follow_mouse"));
         assert!(keys.contains(&"auto_hide"));
         assert!(keys.contains(&"low_resident"));
+        assert!(keys.contains(&"fullscreen_dnd"));
     }
 
     #[test]
@@ -280,10 +282,12 @@ mod tests {
             ("follow_mouse", "0"),
             ("auto_hide", "1"),
             ("low_resident", "1"),
+            ("fullscreen_dnd", "1"),
         ]);
         let kept = filter_session_prefs(&extra);
-        assert_eq!(kept.len(), 4, "全部 4 个会话偏好键都应保留");
+        assert_eq!(kept.len(), 5, "全部 5 个会话偏好键都应保留");
         assert_eq!(kept.get("low_resident").unwrap(), "1");
+        assert_eq!(kept.get("fullscreen_dnd").unwrap(), "1");
     }
 
     #[test]

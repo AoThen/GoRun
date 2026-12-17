@@ -187,6 +187,8 @@ export component MainWindow inherits Window {
     in-out property <float> settings-bg-dim-percent: 35;
     in property <string> settings-auto-hide-label: "";
     in-out property <bool> settings-auto-hide: false;
+    in property <string> settings-dnd-label: "";
+    in-out property <bool> settings-dnd: false;
     // 设置页全局快捷键行（Rust 侧回填当前值/校验消息，回调提交改键）
     in property <string> settings-hotkey-label: "";
     in-out property <string> settings-hotkey-text: "";
@@ -200,6 +202,7 @@ export component MainWindow inherits Window {
     callback settings-dim-toggled(enabled: bool);
     callback settings-dim-changed(percent: float);
     callback settings-auto-hide-toggled(enabled: bool);
+    callback settings-dnd-toggled(enabled: bool);
     callback settings-closed();
 
     // 应用背景图：cover 铺满窗口底层；has-bg-image 为 false 时保持纯色 bg-0
@@ -541,6 +544,8 @@ export component MainWindow inherits Window {
             bg-dim-percent: root.settings-bg-dim-percent;
             auto-hide-label: root.settings-auto-hide-label;
             auto-hide-enabled: root.settings-auto-hide;
+            dnd-label: root.settings-dnd-label;
+            dnd-enabled: root.settings-dnd;
             hotkey-label: root.settings-hotkey-label;
             hotkey-text: root.settings-hotkey-text;
             hotkey-apply-text: root.settings-hotkey-apply-text;
@@ -579,6 +584,10 @@ export component MainWindow inherits Window {
             auto-hide-toggled(v) => {
                 root.settings-auto-hide = v;
                 root.settings-auto-hide-toggled(v);
+            }
+            dnd-toggled(v) => {
+                root.settings-dnd = v;
+                root.settings-dnd-toggled(v);
             }
             hotkey-apply() => {
                 root.settings-hotkey-apply();
