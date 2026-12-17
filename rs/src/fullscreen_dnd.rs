@@ -69,8 +69,11 @@ pub fn is_foreground_fullscreen(self_hwnd: Option<isize>) -> bool {
             }
             // 窗口类名：排除桌面 Progman/WorkerW 与任务栏 Shell_TrayWnd
             let mut cls = [0u16; 64];
+            // 成功返回写入字符数（不含 null，上限 len-1），失败返回 0；
+            // clamp 到切片长度防越界（n 为 i32，须先转 usize 再与 len 比较）
             let n = GetClassNameW(hwnd, &mut cls);
-            let name = String::from_utf16_lossy(&cls[..n.clamp(0, cls.len() - 1)]);
+            let count = n.max(0) as usize;
+            let name = String::from_utf16_lossy(&cls[..count.min(cls.len() - 1)]);
             if is_shell_class(&name) {
                 return false;
             }
@@ -125,7 +128,8 @@ mod tests {
         );
         // 最大化窗口（可见任务栏）：1080p 下 1920×1032≈95.6% 高 → 非全屏
         assert!(!covers_monitor(1920, 1032, 1920, 1080));
-        assert!(covers_monitor(1920, 1050, 1920, 1080), "98% 边界恰满足");
+        assert!(covers_monitor(1920, 1059, 1920, 1080), "98% 边界恰满足（1059/1080≈98.06%）");
+        assert!(!covers_monitor(1920, 1058, 1920, 1080), "1058/1080≈97.96% 未达 98%");
         assert!(covers_monitor(3840, 2160, 3840, 2160), "4K 整好");
     }
 
