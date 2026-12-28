@@ -41,7 +41,11 @@ type CachedImage = (slint::SharedPixelBuffer<slint::Rgba8Pixel>, u64);
 /// "提取成功但落盘失败（瞬态 I/O，下次会话应重试，不记永久失败）"。
 #[derive(Debug)]
 pub enum IconRefreshOutcome {
-    Success(PathBuf),
+    /// 提取成功落盘。附带的 `i32` 为该次提取使用的**提取上下文尺寸**
+    /// （`(显示尺寸×2).clamp(48,256)`），供入库时与当前尺寸比对——
+    /// 若调用方在飞期间用户改了图标尺寸，旧尺寸上下文会被判为过期丢弃
+    /// （见 store_extracted_image），杜绝旧尺寸像素存进新尺寸键（TOCTOU）。
+    Success(PathBuf, i32),
     /// 提取失败（坏目标/无图标源）：可记为永久失败（负缓存）
     ExtractFailed,
     /// 提取成功但 PNG 落盘失败（磁盘满/AV 临时锁文件等瞬态错误）：不记失败
@@ -216,23 +220,28 @@ impl IconCache {
         map.insert(hash, (buffer, seq));
     }
 
-    /// 回填内存缓存（**提取/磁盘缓存解码**产物，像素恒为提取尺寸方形）。
-    /// B4：校验像素尺寸 == 当前提取尺寸，杜绝"改图标尺寸后仍在飞的旧尺寸
-    /// 任务把旧尺寸像素存进新尺寸键"（TOCTOU，会显示错尺寸/模糊图标）。
-    /// 尺寸不符时丢弃并返回 false（调用方不应把旧尺寸像素上屏）——本会话该
-    /// 条目已清提取防抖，下次渲染会重新提取正确尺寸。
+    /// 回填内存缓存（**提取/磁盘缓存解码**产物）。
+    /// B4：校验**提取上下文尺寸** == 当前提取尺寸，杜绝"改图标尺寸后仍在飞
+    /// 的旧尺寸任务把旧尺寸像素存进新尺寸键"（TOCTOU，会显示错尺寸/模糊图标）。
+    /// 尺寸上下文不符时丢弃并返回 false（调用方不应把旧尺寸像素上屏）——本
+    /// 会话该条目已清提取防抖，下次渲染会重新提取正确尺寸。
+    ///
+    /// 注意：判定用**提取上下文尺寸**（提取时 `refresh_icon` 捕获的显示尺寸×2），
+    /// 而非**像素尺寸**——提取管线不保证 PNG 位图等于请求尺寸（`GetIconInfo`
+    /// 自然尺寸、`SHGetFileInfoW` 兜底系统大图标 ≈32px 等），用像素尺寸比对会
+    /// 误判丢弃合法图标（此前回归：全部兜底路径图标空白）。
     pub fn store_extracted_image(
         &self,
         item: &Item,
         buffer: slint::SharedPixelBuffer<slint::Rgba8Pixel>,
+        extract_size: i32,
     ) -> bool {
-        // 提取尺寸恒为 48..=256 正数，转 u32 与 SharedPixelBuffer::width()（u32）对齐
-        let expected = (current_icon_size() * 2).clamp(48, 256) as u32;
-        if buffer.width() != expected || buffer.height() != expected {
+        // 提取尺寸恒为 48..=256 正数
+        let expected = (current_icon_size() * 2).clamp(48, 256);
+        if extract_size != expected {
             log::debug!(
-                "Drop stale icon buffer (size {}x{} != expected {}), item id={}",
-                buffer.width(),
-                buffer.height(),
+                "Drop stale icon buffer (extract ctx {} != expected {}), item id={}",
+                extract_size,
                 expected,
                 item.id
             );
@@ -397,7 +406,7 @@ impl IconCache {
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(item.id.clone(), file_name);
             log::info!("Icon saved: {:?}", cache_path);
-            IconRefreshOutcome::Success(cache_path)
+            IconRefreshOutcome::Success(cache_path, extract_size)
         } else {
             // 提取成功但落盘失败（磁盘满/AV 临时锁文件等**瞬态 I/O 错误**）：
             // 不应记为永久失败——下次会话仍会重试提取，磁盘恢复后自愈。
@@ -991,23 +1000,29 @@ mod restore_tests {
         assert_ne!(p1, p2, "编辑 icon_path 后 cache_path 应变化");
     }
 
-    /// B4：store_extracted_image 校验像素尺寸与当前提取尺寸一致，防旧尺寸
-    /// 在飞任务把错尺寸像素存入新尺寸键。
+    /// B4：store_extracted_image 校验**提取上下文尺寸**与当前提取尺寸一致，
+    /// 防旧尺寸在飞任务把错尺寸像素存入新尺寸键。
+    /// 判定用提取上下文尺寸而非像素尺寸——提取管线不保证 PNG 位图等于请求
+    /// 尺寸（GetIconInfo 自然尺寸、SHGetFileInfoW 兜底 ≈32px），像素比对会
+    /// 误拒合法图标（回归：兜底路径图标空白）。像素尺寸不参与判定。
     #[test]
-    fn test_store_extracted_image_rejects_wrong_size() {
+    fn test_store_extracted_image_rejects_wrong_context_size() {
         let cache = IconCache::new();
         let item = test_item("b4");
-        // 当前尺寸 48 → 提取尺寸 96；1x1 属"旧尺寸/非提取产物"应被拒
-        let wrong = slint::SharedPixelBuffer::new(1, 1);
-        assert!(!cache.store_extracted_image(&item, wrong), "错尺寸应被拒");
+        // 当前尺寸 48 → 提取尺寸 96。
+        // 1×1 像素虽非 96×96，但提取上下文尺寸 = 96 即合法（不按像素判定）。
+        let tiny = slint::SharedPixelBuffer::new(1, 1);
         assert!(
-            cache.cached_image(&item).is_none(),
-            "错尺寸 buffer 不应入库"
+            cache.store_extracted_image(&item, tiny, 96),
+            "像素尺寸不参与判定，上下文尺寸匹配应入库"
         );
-        // 正确尺寸（96×96）入库成功
+        assert!(cache.cached_image(&item).is_some(), "上下文匹配应入库");
+        // 上下文尺寸不符（旧尺寸任务，如提取时尺寸 32）：拒绝
         let ok = slint::SharedPixelBuffer::new(96, 96);
-        assert!(cache.store_extracted_image(&item, ok), "正确尺寸应入库");
-        assert!(cache.cached_image(&item).is_some(), "正确尺寸应入库");
+        assert!(
+            !cache.store_extracted_image(&item, ok, 32),
+            "上下文尺寸不符应被拒（防旧尺寸任务存新尺寸键）"
+        );
     }
 
     /// H3：超上限逐出最久未访问单项（LRU），热项保留。

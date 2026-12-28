@@ -80,15 +80,20 @@ pub fn spawn_icon_refresh(
             let mut persisted: Vec<(String, String)> = Vec::new();
             for item in &items {
                 match icon_cache.refresh_icon(item) {
-                    crate::icon_cache::IconRefreshOutcome::Success(path) => {
+                    crate::icon_cache::IconRefreshOutcome::Success(path, extract_size) => {
                         let path_str = path.to_string_lossy().to_string();
                         // 与背景图同管线（image crate 解码 → RGBA8 → from_rgba8）：
                         // 软件渲染器不绘制 load_from_path 产物，且其 to_rgba8 可能取不到
                         // 像素，导致内存缓存永远无法回填、图标永久空白。
                         match crate::background::decode(&path_str) {
                             Some(decoded) => {
-                                // B4：尺寸不符（改尺寸后在飞旧任务）不入缓存也不上屏
-                                if icon_cache.store_extracted_image(item, decoded.buffer.clone()) {
+                                // B4：提取上下文尺寸不符（改尺寸后在飞旧任务）
+                                // 不入缓存也不上屏；判定用上下文尺寸而非像素尺寸。
+                                if icon_cache.store_extracted_image(
+                                    item,
+                                    decoded.buffer.clone(),
+                                    extract_size,
+                                ) {
                                     updates.push((item.clone(), decoded.buffer));
                                     persisted.push((item.id.clone(), path_str));
                                 }
@@ -146,12 +151,20 @@ fn spawn_icon_decode(
     }
     std::thread::spawn(move || {
         with_com_init(|| {
+            // 解码任务由 refresh_items_ui（UI 线程）登记；此处**线程启动时**捕获
+            // 当前尺寸作比对上下文，近似该批 PNG 的提取尺寸（decode 只回 buffer，
+            // 文件名 FNV hash 不含尺寸明文）。若登记后、线程启动前用户改尺寸，
+            // 本近似与入库时刻的 expected 相等、旧尺寸 PNG 或误入新键——改尺寸
+            // 会清内存缓存并重刷覆盖，残余竞态窗口极小且自愈（判定用提取上下文
+            // 尺寸而非像素尺寸）。
+            let expected = (crate::icon_cache::current_icon_size() * 2).clamp(48, 256);
             let mut persisted: Vec<(String, String)> = Vec::new();
             for (item, path) in &jobs {
                 match crate::background::decode(path) {
                     Some(decoded) => {
-                        // B4：尺寸不符（改尺寸后在飞旧任务）不入缓存也不上屏
-                        if icon_cache.store_extracted_image(item, decoded.buffer.clone()) {
+                        // B4：提取上下文尺寸不符（改尺寸后在飞旧任务）不入缓存也不上屏
+                        if icon_cache.store_extracted_image(item, decoded.buffer.clone(), expected)
+                        {
                             persisted.push((item.id.clone(), path.clone()));
                         }
                     }
@@ -160,13 +173,19 @@ fn spawn_icon_decode(
                         let _ = std::fs::remove_file(path);
                         // 缓存损坏自愈：重提取落盘；瞬态/提取失败均不记永久失败
                         //（本条目标记已在 is_extract_failed 兜底防重复入队）。
-                        if let crate::icon_cache::IconRefreshOutcome::Success(new_path) =
-                            icon_cache.refresh_icon(item)
+                        if let crate::icon_cache::IconRefreshOutcome::Success(
+                            new_path,
+                            extract_size,
+                        ) = icon_cache.refresh_icon(item)
                         {
                             if let Some(decoded) =
                                 crate::background::decode(&new_path.to_string_lossy())
                             {
-                                if icon_cache.store_extracted_image(item, decoded.buffer.clone()) {
+                                if icon_cache.store_extracted_image(
+                                    item,
+                                    decoded.buffer.clone(),
+                                    extract_size,
+                                ) {
                                     persisted.push((
                                         item.id.clone(),
                                         new_path.to_string_lossy().to_string(),
