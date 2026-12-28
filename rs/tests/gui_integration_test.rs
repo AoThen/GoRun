@@ -2551,7 +2551,9 @@ fn test_right_click_menu_no_wrong_item_after_list_change() {
     // 右键首条目（全量列表索引 0 = i1），条目菜单打开
     ui.invoke_item_right_clicked(items[0].id.clone().into(), 10.0, 10.0);
     // 菜单打开期间搜索态变化：列表变为仅含次条目 i2，行索引 0 指向 i2
-    state.borrow_mut().search_query = items[1].name.clone();
+    // 注：不能用 items[1].name（"Notepad++"）——B5 分隔符无关匹配会把 '+'
+    // 剥离为 "notepad" 命中 i1，破坏"i1 被过滤"前提；用只含 i2 的片段 "pp"。
+    state.borrow_mut().search_query = "pp".into();
     // 点首项 Edit：按 id 查找 i1 不中（已被搜索过滤），不得误开 i2 编辑框
     ui.invoke_menu_item_selected(0);
     assert!(
