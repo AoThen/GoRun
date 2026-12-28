@@ -37,8 +37,8 @@ pub(crate) fn resolve_import_extra_config(
 ) -> std::collections::HashMap<String, String> {
     let mut merged = imported.clone();
     for k in session_pref_keys() {
-        if let Some(v) = current.get(k) {
-            merged.insert(k.to_string(), v.clone());
+        if let Some(v) = current.get(*k) {
+            merged.insert((*k).to_string(), v.clone());
         }
     }
     merged.remove(crate::geometry::WINDOW_MAXIMIZED_KEY);

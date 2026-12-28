@@ -226,7 +226,8 @@ impl IconCache {
         item: &Item,
         buffer: slint::SharedPixelBuffer<slint::Rgba8Pixel>,
     ) -> bool {
-        let expected = (current_icon_size() * 2).clamp(48, 256);
+        // 提取尺寸恒为 48..=256 正数，转 u32 与 SharedPixelBuffer::width()（u32）对齐
+        let expected = (current_icon_size() * 2).clamp(48, 256) as u32;
         if buffer.width() != expected || buffer.height() != expected {
             log::debug!(
                 "Drop stale icon buffer (size {}x{} != expected {}), item id={}",
