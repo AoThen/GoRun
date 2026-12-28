@@ -455,6 +455,8 @@ fn setup_app_state(categories: Vec<Category>, items: Vec<Item>) -> Rc<RefCell<Ap
         last_soft_change: None,
         pending_run_results: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         item_hotkey_mgr: Rc::new(RefCell::new(crate::hotkey::ItemHotkeyManager::new())),
+        rendered_items: RefCell::new(Vec::new()),
+        rendered_query: RefCell::new(String::new()),
         item_hotkey_tx: ihk_tx,
         low_resident: Rc::new(std::cell::Cell::new(false)),
         auto_hide_flag: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),

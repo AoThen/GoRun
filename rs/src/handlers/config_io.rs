@@ -30,6 +30,7 @@ pub(crate) fn session_pref_keys() -> &'static [&'static str] {
 ///    保留文档化的"随几何重置"行为）；
 /// 3) 背景图为**本机绝对路径**：导入文件里的路径在本机不存在则清空（防死路径
 ///    残留与导出后迁移机型的误显示）。
+///
 /// 纯逻辑，可单测。`current` 为导入前本机 extra_config，`imported` 为导入文件。
 pub(crate) fn resolve_import_extra_config(
     current: &std::collections::HashMap<String, String>,
