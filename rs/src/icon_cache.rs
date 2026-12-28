@@ -37,6 +37,17 @@ pub fn set_current_icon_size(size: i32) {
 /// clippy type_complexity。
 type CachedImage = (slint::SharedPixelBuffer<slint::Rgba8Pixel>, u64);
 
+/// 图标刷新结果（B2）：区分"提取本身失败（可记为永久失败）"与
+/// "提取成功但落盘失败（瞬态 I/O，下次会话应重试，不记永久失败）"。
+#[derive(Debug)]
+pub enum IconRefreshOutcome {
+    Success(PathBuf),
+    /// 提取失败（坏目标/无图标源）：可记为永久失败（负缓存）
+    ExtractFailed,
+    /// 提取成功但 PNG 落盘失败（磁盘满/AV 临时锁文件等瞬态错误）：不记失败
+    PersistFailed,
+}
+
 #[derive(Clone)]
 pub struct IconCache {
     cache_dir: PathBuf,
@@ -205,6 +216,31 @@ impl IconCache {
         map.insert(hash, (buffer, seq));
     }
 
+    /// 回填内存缓存（**提取/磁盘缓存解码**产物，像素恒为提取尺寸方形）。
+    /// B4：校验像素尺寸 == 当前提取尺寸，杜绝"改图标尺寸后仍在飞的旧尺寸
+    /// 任务把旧尺寸像素存进新尺寸键"（TOCTOU，会显示错尺寸/模糊图标）。
+    /// 尺寸不符时丢弃并返回 false（调用方不应把旧尺寸像素上屏）——本会话该
+    /// 条目已清提取防抖，下次渲染会重新提取正确尺寸。
+    pub fn store_extracted_image(
+        &self,
+        item: &Item,
+        buffer: slint::SharedPixelBuffer<slint::Rgba8Pixel>,
+    ) -> bool {
+        let expected = (current_icon_size() * 2).clamp(48, 256);
+        if buffer.width() != expected || buffer.height() != expected {
+            log::debug!(
+                "Drop stale icon buffer (size {}x{} != expected {}), item id={}",
+                buffer.width(),
+                buffer.height(),
+                expected,
+                item.id
+            );
+            return false;
+        }
+        self.store_image(item, buffer);
+        true
+    }
+
     /// 失效某项的内存缓存（编辑图标/目标后）。
     pub fn invalidate_image(&self, item: &Item) {
         let hash = Self::cache_key(&item.id, &item.icon_path, item.icon_index, &item.target, current_icon_size());
@@ -308,7 +344,7 @@ impl IconCache {
         }
     }
 
-    pub fn refresh_icon(&self, item: &Item) -> Option<PathBuf> {
+    pub fn refresh_icon(&self, item: &Item) -> IconRefreshOutcome {
         let cache_path = self.cache_path(item);
         log::debug!("Refreshing icon for item: id={}", item.id);
 
@@ -333,10 +369,14 @@ impl IconCache {
             }
         });
 
-        let hicon = hicon.or_else(|| {
+        let hicon = match hicon.or_else(|| {
             log::debug!("Using default system icon");
             get_default_icon()
-        })?;
+        }) {
+            Some(h) => h,
+            // 提取本身失败（坏目标/无图标源）：可记为永久失败（负缓存）
+            None => return IconRefreshOutcome::ExtractFailed,
+        };
 
         let success = save_hicon_as_png(hicon, &cache_path);
 
@@ -356,10 +396,12 @@ impl IconCache {
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(item.id.clone(), file_name);
             log::info!("Icon saved: {:?}", cache_path);
-            Some(cache_path)
+            IconRefreshOutcome::Success(cache_path)
         } else {
-            log::warn!("Failed to save icon for item: id={}", item.id);
-            None
+            // 提取成功但落盘失败（磁盘满/AV 临时锁文件等**瞬态 I/O 错误**）：
+            // 不应记为永久失败——下次会话仍会重试提取，磁盘恢复后自愈。
+            log::warn!("Failed to save icon (transient I/O) for item: id={}", item.id);
+            IconRefreshOutcome::PersistFailed
         }
     }
 }
@@ -946,6 +988,25 @@ mod restore_tests {
         item.icon_path = "C:\\new_icon.ico".into();
         let p2 = cache.cache_path(&item);
         assert_ne!(p1, p2, "编辑 icon_path 后 cache_path 应变化");
+    }
+
+    /// B4：store_extracted_image 校验像素尺寸与当前提取尺寸一致，防旧尺寸
+    /// 在飞任务把错尺寸像素存入新尺寸键。
+    #[test]
+    fn test_store_extracted_image_rejects_wrong_size() {
+        let cache = IconCache::new();
+        let item = test_item("b4");
+        // 当前尺寸 48 → 提取尺寸 96；1x1 属"旧尺寸/非提取产物"应被拒
+        let wrong = slint::SharedPixelBuffer::new(1, 1);
+        assert!(!cache.store_extracted_image(&item, wrong), "错尺寸应被拒");
+        assert!(
+            cache.cached_image(&item).is_none(),
+            "错尺寸 buffer 不应入库"
+        );
+        // 正确尺寸（96×96）入库成功
+        let ok = slint::SharedPixelBuffer::new(96, 96);
+        assert!(cache.store_extracted_image(&item, ok), "正确尺寸应入库");
+        assert!(cache.cached_image(&item).is_some(), "正确尺寸应入库");
     }
 
     /// H3：超上限逐出最久未访问单项（LRU），热项保留。

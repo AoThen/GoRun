@@ -105,7 +105,7 @@ fn save_window_geometry_with(ui: &MainWindow, state: &Rc<RefCell<AppState>>, for
             // 走几何去抖链（非轮转写），与坐标写同管线。
             let mut st = state.borrow_mut();
             st.manager
-                .config_mut()
+                .config_geom_mut()
                 .extra_set_bool(WINDOW_MAXIMIZED_KEY, true);
             st.geometry_dirty = true;
             st.last_geometry_change = Some(std::time::Instant::now());
@@ -130,14 +130,14 @@ fn save_window_geometry_with(ui: &MainWindow, state: &Rc<RefCell<AppState>>, for
             let mut st = state.borrow_mut();
             if cur_flag {
                 // H4：还原（非最大化）时清除持久化标志（先于坐标写，避免两次
-                // config_mut 借用冲突）
+                // config_geom_mut 借用冲突）
                 st.manager
-                    .config_mut()
+                    .config_geom_mut()
                     .extra_set_bool(WINDOW_MAXIMIZED_KEY, false);
             }
             // P1-2：窗口几何属于高频非关键写，使用 storage.save() 直接落盘，
             // 避免每次拖动/缩放触发 save_with_backup → rotate_backups 产生频繁文件复制。
-            let cfg = &mut st.manager.config_mut().config;
+            let cfg = &mut st.manager.config_geom_mut().config;
             cfg.window_x = pos.x;
             cfg.window_y = pos.y;
             cfg.window_width = w;

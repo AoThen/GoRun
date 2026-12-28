@@ -176,6 +176,12 @@ pub fn parse_hotkey_string(s: &str) -> Option<Hotkey> {
 
     if vk == 0 {
         None
+    } else if modifiers == 0 && ((0x30..=0x39).contains(&vk) || (0x41..=0x5A).contains(&vk)) {
+        // B6：禁止无修饰键的字母/数字热键——RegisterHotKey 以 MOD_NONE 注册会
+        // 全局吞掉该裸键，使此键在所有应用中失效。功能键（F1-F12，0x70-0x7B）
+        // 与命名键（SPACE/ENTER 等）单用是行业惯例，不受限；带修饰键组合不受影响。
+        log::debug!("Reject bare letter/digit hotkey (would swallow key globally): {}", s);
+        None
     } else {
         Some(Hotkey { modifiers, vk })
     }
@@ -838,6 +844,21 @@ mod tests {
         assert!(parse_hotkey_string("Ctrl+").is_none());
         // '+' 本身是分隔符，无法作为键位表达（既有限制）
         assert!(parse_hotkey_string("Ctrl++").is_none());
+    }
+
+    #[test]
+    fn test_parse_rejects_bare_letter_digit() {
+        // B6：无修饰键的字母/数字会全局吞键，解析拒绝；功能键单用允许。
+        assert!(parse_hotkey_string("Z").is_none());
+        assert!(parse_hotkey_string("5").is_none());
+        assert!(parse_hotkey_string("f").is_none());
+        // 带修饰键组合不受影响
+        assert!(parse_hotkey_string("Ctrl+Z").is_some());
+        assert!(parse_hotkey_string("Alt+5").is_some());
+        // 功能键（F1-F12）单用允许
+        assert!(parse_hotkey_string("F12").is_some());
+        // 命名键单用允许
+        assert!(parse_hotkey_string("SPACE").is_some());
     }
 
     #[test]

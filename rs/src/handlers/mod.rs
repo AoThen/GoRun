@@ -895,19 +895,15 @@ pub fn wire_handler(
     // 防抖状态：Rc<RefCell>（Cell::get 要求 Copy，而 Option<(String, Instant)> 非 Copy）。
     let last_click: Rc<std::cell::RefCell<Option<(String, std::time::Instant)>>> =
         Rc::new(std::cell::RefCell::new(None));
+    // 回车路径共用同一防抖（单击 last_click 已 move 进 click 闭包，此处提前克隆）
+    let last_click_sel = last_click.clone();
     ui.on_item_tile_clicked(move |index| {
         let now = std::time::Instant::now();
-        let clicked_id = {
-            let st = state_click.borrow();
-            let items = if st.search_query.is_empty() {
-                st.manager.items(&st.current_category_id)
-            } else {
-                st.manager.search_items(&st.search_query)
-            };
-            match items.get(index as usize) {
-                Some(it) => it.id.clone(),
-                None => return,
-            }
+        // 防抖 id 与运行取项同源（渲染快照）：搜索防抖窗口内按最新查询现算
+        // 会把"非所见条目"当作点击目标，与 run_item_at_index 快照解析保持一致。
+        let clicked_id = match crate::ui_sync::rendered_item_at(&state_click, index) {
+            Some(it) => it.id,
+            None => return,
         };
         // 防抖：同 id 400ms 内的重复点击直接忽略（命中后也更新 last_click，
         // 保证 400ms 窗口内任意次点击都被抑制）。
@@ -1018,6 +1014,18 @@ pub fn wire_handler(
             None => return,
         };
         let idx = ui.get_selected_item_index();
+        // A4：回车与单击共用同 id 400ms 防抖——键盘自动重复（~30 次/s）会被
+        // 抑制，防按住 Enter 连开多实例；单次回车即时响应不受影响。
+        let now = std::time::Instant::now();
+        let item_id = match crate::ui_sync::rendered_item_at(&state_sel, idx) {
+            Some(it) => it.id,
+            None => return,
+        };
+        if click_is_debounced(last_click_sel.borrow().as_ref(), &item_id, now) {
+            last_click_sel.borrow_mut().replace((item_id, now));
+            return;
+        }
+        last_click_sel.borrow_mut().replace((item_id, now));
         log::debug!("Enter: run item index={}", idx);
         ui_sync::run_item_at_index(&state_sel, idx);
     });
@@ -2126,6 +2134,13 @@ pub fn wire_handler(
             let mut removed = 0usize;
             for id in &ids {
                 if let Some(item) = state.manager.get_item(id) {
+                    // B3：删除前复验——扫描（网络盘 exists 可能秒级）+ 用户阅读
+                    // 确认框期间，条目可能已被编辑修复为有效；按旧快照删除会
+                    // 误删刚修复的条目，此处仅删除"仍无效"的项。
+                    if crate::runner::is_item_target_valid(item) {
+                        log::info!("Clean-invalid skip (now valid after scan): {}", item.name);
+                        continue;
+                    }
                     state.icon_cache.delete_cache(item);
                 }
                 if state.manager.delete_item(id) {
@@ -2268,8 +2283,10 @@ pub fn wire_handler(
                                 if cancel_w.load(std::sync::atomic::Ordering::Relaxed) {
                                     break;
                                 }
-                                // 尊重项目"管理员运行"标志，与单击行为一致（P0）
-                                let result = if it.run_as_admin {
+                                // 尊重项目"管理员运行"标志，与单击行为一致（P0）。
+                                // URL 目标无本地可执行体，runas 无效，忽略标志（A3 兜底）。
+                                let result = if it.run_as_admin && !crate::runner::is_url(&it.target)
+                                {
                                     crate::runner::run_as_admin(it, &search_q)
                                 } else {
                                     crate::runner::run(it, &search_q)
@@ -2832,6 +2849,8 @@ mod tests {
             last_soft_change: None,
             pending_run_results: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             item_hotkey_mgr: Rc::new(RefCell::new(crate::hotkey::ItemHotkeyManager::new())),
+            rendered_items: RefCell::new(Vec::new()),
+            rendered_query: RefCell::new(String::new()),
             item_hotkey_tx: {
                 let (tx, _rx) = std::sync::mpsc::channel::<String>();
                 tx

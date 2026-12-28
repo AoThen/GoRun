@@ -36,17 +36,17 @@
 
 - **窗口框架**：Slint 原生渲染（无 WebView/Electron），最小 360×240，几何记忆 + 离屏检测 + DPI 换算
 - **拖放添加**：OLE IDropTarget（`RegisterDragDrop`），支持文件/快捷方式/`.url` 链接
-- **分类管理**：创建、重命名、删除（级联，至少保留一个）；右键上移/下移 + 拖拽排序（F2-1）
-- **项目管理**：添加、编辑、删除；单击运行/管理员运行（v2 单击即启动，400ms 内同项重复点击防抖）；右键上移/下移 + 拖拽排序 + 移动到分类；运行全部（背景右键）需两道确认防误批量启动，空分类直接提示
+- **分类管理**：创建、重命名、删除（级联，至少保留一个）；右键上移/下移 + 拖拽排序（F2-1）；**常用优先动态排序开关**（背景右键菜单，按打开次数降序；搜索态自动禁用上移/下移）
+- **项目管理**：添加、编辑、删除；单击运行/管理员运行（v2 单击即启动，400ms 内同项重复点击防抖，回车共用同防抖）；右键上移/下移 + 拖拽排序 + 移动到分类；运行全部（背景右键）需两道确认防误批量启动，空分类直接提示
 - **一键清理无效条目**：汉堡菜单入口（danger 标红）；后台线程扫描全部分类中"运行必失败"条目（空目标 / 非 URL 目标不存在，与运行期 EmptyTarget/FileNotFound 判定同构；`%so%`/`%so-url%` 搜索模板视为有效），确认框列数量+名称预览后批量删除，同步清理图标缓存并重注册条目热键；扫描经 mpsc+轮询 Timer 回送，不阻塞 UI
 - **全局快捷键**：默认 Alt+Z 唤醒/隐藏（设置页/汉堡菜单可修改）；条目级全局热键（F8/4.1，每条目可配）
 - **托盘图标**：显示/隐藏、开机自启（HKCU Run）、跟随鼠标、低驻留模式
 - **数据持久化**：JSON 便携优先（exe 同级，回退 `%APPDATA%/GoRun`）；原子写（tmp+fsync+rename）+ 单份 `.bak1` 备份（仅结构性变更轮转，使用计数等高频写不冲刷）；单机信任模型（无完整性签名，损坏文件经 `.corrupt` 隔离 + 备份恢复）；加载/导入后孤儿条目（指向不存在分类）自动归首分类
 - **图标缓存系统**：FNV-1a64 哈希命名，异步提取 + 内存缓存，`cachedIcon` 落盘跨进程恢复（键校验）；exe/dll 自定义图标源经异步提取兜底（非门控格式源不再在 UI 线程同步 decode），损坏缓存自动重提取；启动图标预热（后台线程将已落盘磁盘缓存解码回填内存缓存，切换分类即时显示）
 - **主题系统**：深/浅色设计令牌（theme.slint 全局令牌，`set-dark` 切换）
-- **搜索功能**：子串 + 拼音首字母/全拼（P1-9 缓存；首字母/全拼串与查询均丢弃空格/标点等分隔符，"微信-公众号"可被 `wxgzh`/`weixingongzhonghao`/`wx gzh` 等效命中），按使用次数排序，300ms 防抖
-- **图标/列表视图切换**：按分类 `view_type` 显示网格或列表行；**默认列表模式**（`view_type` 默认 `List`，存量配置保持原视图不变）；列表模式固定列宽 160px 横向自适应多列（行高 34px），图标模式 96×88 响应式网格
-- **设置对话框（V1）**：背景图 png/jpg（最长边 2560 封顶）+ 暗化遮罩开关/浓度 + 日志档位（Info 默认/warn/debug）+ 光标离开自动隐藏开关（F7，运行时即时生效）+ 全屏勿扰开关（前台应用全屏时抑制窗口显示，运行时即时生效）
+- **搜索功能**：子串 + 拼音首字母/全拼（P1-9 缓存；首字母/全拼串与查询均丢弃空格/标点等分隔符，"微信-公众号"可被 `wxgzh`/`weixingongzhonghao`/`wx gzh` 等效命中，纯英文名称 "Foo Bar" 同样可被 `foobar` 命中），按使用次数排序，300ms 防抖
+- **图标/列表视图切换**：按分类 `view_type` 显示网格或列表行；**默认列表模式**（`view_type` 默认 `List`，存量配置保持原视图不变）；列表模式固定列宽 160px 横向自适应多列（行高 34px），图标模式 96×88 响应式网格（随图标大小设置联动：32/48/64/96 档 → 单元格约 80×72～144×136）
+- **设置对话框（V1）**：背景图 png/jpg（最长边 2560 封顶）+ 暗化遮罩开关/浓度 + 日志档位（Info 默认/warn/debug）+ 光标离开自动隐藏开关（F7，运行时即时生效）+ 全屏勿扰开关（前台应用全屏时抑制窗口显示，运行时即时生效）+ 全局快捷键行（改 Alt+Z 唤起键）+ 图标大小（32/48/64/96）+ 字体大小（0/1/2 缩放 0.85/1.0/1.2）+ 字体族（DirectWrite 枚举，与渲染端同源）
 - **多语言**：固定简体中文（v2 决策，不再支持切换）
 
 ### 规划中
@@ -73,6 +73,7 @@ GoRun/
 │   │   ├── main.rs             # 薄入口（main + 模块声明）
 │   │   ├── lib.rs              # 库导出
 │   │   ├── app_state.rs        # AppState 状态容器
+│   │   ├── background.rs       # 背景图解码（image crate → RGBA8）
 │   │   ├── clipboard.rs        # 剪贴板
 │   │   ├── config.rs           # 配置管理
 │   │   ├── drop_handler.rs     # OLE 拖放入口
@@ -81,8 +82,9 @@ GoRun/
 │   │   ├── geometry.rs         # 窗口几何/定位
 │   │   ├── handlers/           # 事件处理器
 │   │   │   ├── mod.rs          # wire_handler 回调注册
+│   │   │   ├── config_io.rs    # 配置导入/导出（偏好解析）
 │   │   │   ├── dialogs.rs      # 编辑对话框辅助
-│   │   │   └── edit_dialog.rs # 新建项目对话框
+│   │   │   └── edit_dialog.rs  # 新建项目对话框
 │   │   ├── hotkey.rs           # 快捷键管理
 │   │   ├── icon_cache.rs       # 图标缓存
 │   │   ├── item_manager.rs     # 项目管理器
@@ -91,7 +93,8 @@ GoRun/
 │   │   ├── model.rs            # 数据模型
 │   │   ├── platform/           # 平台相关（Windows）
 │   │   │   ├── mod.rs          # 平台模块入口
-│   │   │   └── dragdrop.rs     # OLE 拖放实现
+│   │   │   ├── dragdrop.rs     # OLE 拖放实现
+│   │   │   └── window_icon.rs  # 窗口标题栏图标
 │   │   ├── runner.rs           # 程序启动器
 │   │   ├── storage.rs          # JSON 存储
 │   │   ├── tray.rs             # 托盘图标
@@ -101,9 +104,10 @@ GoRun/
 │   ├── ui/
 │   │   ├── main_window.slint   # 主窗口 UI
 │   │   ├── edit_dialog.slint   # 编辑对话框 UI
+│   │   ├── models.slint        # 数据模型（CategoryModel/ItemModel 等）
 │   │   ├── theme.slint         # 主题设计令牌（深/浅色板）
 │   │   ├── components/         # 复用组件（toolbar/toast/sidebar/item_grid/item_tile/context_menu/menu_popup；menu_bar/status_bar/search_bar 已删）
-│   │   └── dialogs/            # 对话框组件（confirm/input/about）
+│   │   └── dialogs/            # 对话框组件（confirm/input/about/settings）
 │   └── tests/
 │       ├── gui_integration_test.rs  # GUI 集成测试
 │       └── storage_test.rs     # 存储单元测试
@@ -112,6 +116,9 @@ GoRun/
 │   │   └── app.ico             # 应用图标（build.rs 嵌入 exe）
 │   └── lang/
 │       └── zh-CN.json          # 简体中文（编译期嵌入）
+├── docs/
+│   └── manual-test-checklist.md  # 手动测试清单
+├── LICENSE
 └── .github/
     └── workflows/
         └── rust-build.yml      # Rust CI/CD 构建配置
@@ -159,7 +166,12 @@ cargo test
 | pinyin | 0.10 | 中文拼音转换（搜索） |
 | raw-window-handle | 0.6 | 窗口句柄 |
 | windows | 0.62 | Windows API 绑定（含托盘实现） |
+| windows-core | 0.62 | windows::core 路径（句柄/实现宏，dragdrop.rs implement） |
+| fontdb | 0.24 | 非 Windows 字体族枚举回退（Windows 用 DirectWrite） |
 | i-slint-backend-testing | 1.19.1 | GUI 集成测试后端（可选，backend-testing feature） |
+
+> build-dependencies：`winresource` 0.1（build.rs 嵌入应用图标/exe 元数据）。
+> dev-dependencies：`i-slint-backend-testing`（backend-testing feature，GUI 集成测试）。
 
 ---
 
@@ -183,7 +195,8 @@ cargo test
 
 **缓存策略**（Rust 主线）：
 - 添加项目时自动提取图标并缓存
-- 文件命名格式：FNV-1a64 哈希十六进制 `.png`（键 = item id + iconPath + iconIndex + target，编辑图标/目标自动失效）
+- 文件命名格式：FNV-1a64 哈希十六进制 `.png`（键 = item id + iconPath + iconIndex + target + 显示尺寸 icon_size；编辑图标/目标或改尺寸自动失效）
+- **提取尺寸** = 显示尺寸 × 2（clamp 48–256），放大提取再缩小显示提升清晰度
 - **缓存路径持久化**：提取成功后写入 `item.cachedIcon` 并落盘；启动时据此恢复图标（`item_keys` 仅为内存映射，进程重启即失效）
 - **恢复键校验**：`cachedIcon` 必须与当前条目重算的缓存键路径一致才采纳（手改 target/iconPath 后残留旧键路径会被拒绝，走重新提取自愈）
 - **损坏缓存自愈**：缓存文件解码失败时自动触发重新提取覆盖（不静默降级永久空白）
@@ -319,13 +332,13 @@ v2 决策：仅保留简体中文，不再支持多语言切换。文案文件�
 
 | 项目 | 说明 |
 |------|------|
-| 触发路径 | `rs/**`、`resources/icons/**`、`resources/lang/**`、`.github/workflows/rust-build.yml` |
+| 触发 | push（`rs/**`、`resources/icons/**`、`resources/lang/**`、`.github/workflows/rust-build.yml`）+ `workflow_dispatch` |
 | Runner | `windows-latest` + `ubuntu-latest` |
-| Windows 构建任务 | `rust-build-windows`：clippy + debug/release 构建 + 单测 + 产物上传 |
+| Windows 构建任务 | `rust-build-windows`：clippy(-D warnings) + debug/release 构建 + `cargo test --lib` + `storage_test` 单测 + 产物上传 |
 | Windows 测试任务 | `rust-tests-windows`：testing 后端构建 + Windows 原生全量测试 |
 | Linux 任务 | `rust-gui-tests-linux`：xvfb + GUI 集成测试 (`gui_integration_test.rs`) + 全量测试 |
 | 发布任务 | `release-latest`：下载产物、zip 打包、force-update latest 标签 |
-| 产物 | `GoRun-rs-release` 7 天 |
+| 产物 | `GoRun-rs-release` 7 天（另含 "Delete old workflow runs" 清理步骤） |
 
 ---
 
@@ -342,7 +355,7 @@ v2 决策：仅保留简体中文，不再支持多语言切换。文案文件�
 1. **Windows 平台专用**：本项目仅支持 Windows 10 及以上系统
 2. **原生开发**：不使用 WebView 或 Electron，保持轻量
 3. **绿色软件**：不产生系统垃圾，可便携运行
-4. **数据安全**：每次操作后立即保存，确保数据不丢失
+4. **数据安全**：结构性变更（增删改条目/分类、导入、设置）立即保存并轮转 bak1；高频非关键写（使用计数 runCount、窗口几何）走 2s 去抖软保存（`save_soft`/`flush_geometry`，不轮转备份），退出路径强制刷盘兜底——不丢数据且保住误操作后的恢复窗口
 5. **MVP 阶段**：部分高级功能正在规划中，详见"规划中"章节
 6. **拖拽排序手势**（rs 主线）：条目区用 `Flickable` 且 `mouse-drag-pan-enabled: false`（鼠标拖动直通 `DragArea` 排序，触摸拖动与滚轮仍滚动）；侧栏用 `ScrollView`（默认同样行为）。`DragArea.data` 绑定 pure 回调即时构造载荷（索引字符串），消除"down 时 Rust 回写属性"的时序竞态
 7. **对话框/设置界面**（rs 主线）：覆盖层组件（Confirm/Input/About/Settings/Toast）在 main_window 实例须显式 `width/height: 100%`，否则按 Slint 规则落在 (0,0) 且尺寸为 preferred（遮罩不铺满、不居中）；遮罩已加 TouchArea 吞点击防穿透（不点击关闭，Esc/按钮关闭）

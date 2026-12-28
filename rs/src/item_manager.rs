@@ -53,6 +53,16 @@ impl ItemManager {
         &mut self.config
     }
 
+    /// 窗口几何等"配置节"高频非关键写：**不**置位 `modified`。
+    ///
+    /// 几何写走 geometry 去抖链的 `storage.save`（非轮转备份）；若经 `config_mut`
+    /// 置位 `modified`，纯几何会话（仅移动/缩放窗口后退出）会让 `save_if_modified`
+    /// 走 `save_with_backup` 轮转备份——用仅几何变化的配置冲刷掉 bak1 里
+    /// "误删条目后可恢复"的快照，违背"几何非关键写不轮转"策略。
+    pub fn config_geom_mut(&mut self) -> &mut AppConfig {
+        &mut self.config
+    }
+
     pub fn categories(&self) -> &[Category] {
         &self.config.data.categories
     }
@@ -526,16 +536,6 @@ impl ItemManager {
         added
     }
 
-    /// 按分类与目标路径查找已存在条目（重复拖入幂等跳过时用于补齐图标等补救动作）。
-    pub fn find_item_by_target(&self, category_id: &str, target: &str) -> Option<Item> {
-        self.config
-            .data
-            .items
-            .iter()
-            .find(|i| i.category_id == category_id && i.target == target)
-            .cloned()
-    }
-
     pub fn get_item(&self, id: &str) -> Option<&Item> {
         self.config.data.items.iter().find(|i| i.id == id)
     }
@@ -603,11 +603,6 @@ fn is_cjk(c: char) -> bool {
     (0x4E00..=0x9FFF).contains(&u) || (0x3400..=0x4DBF).contains(&u)
 }
 
-/// 字符串是否含 CJK 汉字（用于拼音匹配前置判断）。
-fn contains_cjk(s: &str) -> bool {
-    s.chars().any(is_cjk)
-}
-
 /// 取文本的拼音首字母。汉字取拼音首字母；非汉字仅保留 ASCII 字母数字
 /// （小写），空格/标点/连字符等分隔符丢弃——"微信-公众号"→"wxgzh"，
 /// 分隔符不再破坏缩写匹配；与 strip_separators（查询侧）规则对称。
@@ -630,9 +625,13 @@ fn pinyin_initial(text: &str) -> String {
     out
 }
 
-/// 取文本的拼音对（首字母 + 全拼）（P1-9，供缓存）；非中文返回 None。
+/// 取文本的拼音对（首字母 + 全拼）（P1-9，供缓存）。
+/// B5：不限于中文——纯 ASCII 名称（如 "Foo Bar"）同样归一化为 "foobar"，
+/// 享受与中文一致的"丢弃分隔符"匹配（查询 "foobar" 可命中 "Foo Bar"）。
+/// 非 CJK 字符在 pinyin_initial/pinyin_full 中已保留 ASCII 字母数字并丢弃
+/// 分隔符，故无需 CJK 前置门控；空文本/纯分隔符文本返回 (空, 空)。
 fn pinyin_pair(text: &str) -> Option<(String, String)> {
-    if !contains_cjk(text) {
+    if text.is_empty() {
         return None;
     }
     Some((pinyin_initial(text), pinyin_full(text)))
@@ -754,6 +753,17 @@ mod tests {
     fn test_search_no_result() {
         let m = make_manager(vec![make_item("a", "Foo", "c1")]);
         assert!(m.search_items("zzz").is_empty());
+    }
+
+    #[test]
+    fn test_search_ascii_name_separator_ignored() {
+        // B5：纯英文名称 "Foo Bar" 可被 "foobar"（无空格）命中——与中文
+        // "微信-公众号" 被 "wxgzh" 命中的"丢弃分隔符"行为一致。
+        let m = make_manager(vec![make_item("a", "Foo Bar", "c1")]);
+        assert_eq!(m.search_items("foobar").len(), 1, "foobar 应命中 Foo Bar");
+        // 带连字符同样归一化
+        let m2 = make_manager(vec![make_item("b", "Note-Taking App", "c1")]);
+        assert_eq!(m2.search_items("notetakingapp").len(), 1);
     }
 
     #[test]

@@ -79,25 +79,34 @@ pub fn spawn_icon_refresh(
             let mut updates: Vec<(Item, slint::SharedPixelBuffer<slint::Rgba8Pixel>)> = Vec::new();
             let mut persisted: Vec<(String, String)> = Vec::new();
             for item in &items {
-                let Some(path) = icon_cache.refresh_icon(item) else {
-                    // P1 负缓存：提取失败落盘记录，下次启动不再重复入队提取
-                    //（直至手动刷新图标/编辑条目清除），消除坏目标每次启动重复 spawn
-                    icon_cache.record_extract_failure(&item.id);
-                    continue;
-                };
-                let path_str = path.to_string_lossy().to_string();
-                // 与背景图同管线（image crate 解码 → RGBA8 → from_rgba8）：
-                // 软件渲染器不绘制 load_from_path 产物，且其 to_rgba8 可能取不到
-                // 像素，导致内存缓存永远无法回填、图标永久空白。
-                match crate::background::decode(&path_str) {
-                    Some(decoded) => {
-                        icon_cache.store_image(item, decoded.buffer.clone());
-                        updates.push((item.clone(), decoded.buffer));
-                        persisted.push((item.id.clone(), path_str));
+                match icon_cache.refresh_icon(item) {
+                    crate::icon_cache::IconRefreshOutcome::Success(path) => {
+                        let path_str = path.to_string_lossy().to_string();
+                        // 与背景图同管线（image crate 解码 → RGBA8 → from_rgba8）：
+                        // 软件渲染器不绘制 load_from_path 产物，且其 to_rgba8 可能取不到
+                        // 像素，导致内存缓存永远无法回填、图标永久空白。
+                        match crate::background::decode(&path_str) {
+                            Some(decoded) => {
+                                // B4：尺寸不符（改尺寸后在飞旧任务）不入缓存也不上屏
+                                if icon_cache.store_extracted_image(item, decoded.buffer.clone()) {
+                                    updates.push((item.clone(), decoded.buffer));
+                                    persisted.push((item.id.clone(), path_str));
+                                }
+                            }
+                            None => {
+                                // 解码失败必须留痕（此前静默降级为空图标，线上无从排查）
+                                log::warn!("Failed to decode extracted icon {:?}", path_str);
+                            }
+                        }
                     }
-                    None => {
-                        // 解码失败必须留痕（此前静默降级为空图标，线上无从排查）
-                        log::warn!("Failed to decode extracted icon {:?}", path_str);
+                    // P1 负缓存：仅"提取本身失败"落盘记录，下次启动不再重复入队提取
+                    //（直至手动刷新图标/编辑条目清除），消除坏目标每次启动重复 spawn。
+                    // 落盘失败（PersistFailed）属瞬态 I/O，不记失败——磁盘恢复后下次会话自愈。
+                    crate::icon_cache::IconRefreshOutcome::ExtractFailed => {
+                        icon_cache.record_extract_failure(&item.id);
+                    }
+                    crate::icon_cache::IconRefreshOutcome::PersistFailed => {
+                        log::debug!("Icon persist transient failure (will retry): id={}", item.id);
                     }
                 }
             }
@@ -141,19 +150,28 @@ fn spawn_icon_decode(
             for (item, path) in &jobs {
                 match crate::background::decode(path) {
                     Some(decoded) => {
-                        icon_cache.store_image(item, decoded.buffer.clone());
-                        persisted.push((item.id.clone(), path.clone()));
+                        // B4：尺寸不符（改尺寸后在飞旧任务）不入缓存也不上屏
+                        if icon_cache.store_extracted_image(item, decoded.buffer.clone()) {
+                            persisted.push((item.id.clone(), path.clone()));
+                        }
                     }
                     None => {
                         log::warn!("Failed to decode cached icon {:?}, re-extracting", path);
                         let _ = std::fs::remove_file(path);
-                        if let Some(new_path) = icon_cache.refresh_icon(item) {
-                            if let Some(decoded) = crate::background::decode(&new_path.to_string_lossy()) {
-                                icon_cache.store_image(item, decoded.buffer.clone());
-                                persisted.push((
-                                    item.id.clone(),
-                                    new_path.to_string_lossy().to_string(),
-                                ));
+                        // 缓存损坏自愈：重提取落盘；瞬态/提取失败均不记永久失败
+                        //（本条目标记已在 is_extract_failed 兜底防重复入队）。
+                        if let crate::icon_cache::IconRefreshOutcome::Success(new_path) =
+                            icon_cache.refresh_icon(item)
+                        {
+                            if let Some(decoded) =
+                                crate::background::decode(&new_path.to_string_lossy())
+                            {
+                                if icon_cache.store_extracted_image(item, decoded.buffer.clone()) {
+                                    persisted.push((
+                                        item.id.clone(),
+                                        new_path.to_string_lossy().to_string(),
+                                    ));
+                                }
                             }
                         }
                     }
@@ -403,10 +421,20 @@ pub fn run_item_async(state: &Rc<RefCell<AppState>>, item: Item, search_query: S
     let spawn = std::thread::Builder::new()
         .name("item-run".to_string())
         .spawn(move || {
-            // P0-1：勾选"管理员运行"的项目直接走提权路径（勾选即意图，弹 UAC）
-            let result = if item.run_as_admin {
+            // P0-1：勾选"管理员运行"的项目直接走提权路径（勾选即意图，弹 UAC）。
+            // 网页类目标（http/https/ftp/steam/mailto）无本地可执行体，runas 提权
+            // verb 对其无效——右键菜单已拦截，此处兜住"编辑对话框勾选/导入配置
+            // 残留标志"路径：忽略 run_as_admin 直接普通打开（行为与右键一致）。
+            let result = if item.run_as_admin && !crate::runner::is_url(&item.target) {
                 crate::runner::run_as_admin(&item, &search_query)
             } else {
+                if item.run_as_admin && crate::runner::is_url(&item.target) {
+                    log::warn!(
+                        "Ignore run_as_admin for URL target ({}): {}",
+                        item.name,
+                        item.target
+                    );
+                }
                 crate::runner::run(&item, &search_query)
             };
             if result.success {
@@ -437,21 +465,33 @@ pub fn run_item_async(state: &Rc<RefCell<AppState>>, item: Item, search_query: S
     }
 }
 
-/// 运行指定索引的项目（单击/回车共用）；搜索态按搜索结果取项。
+/// 解析渲染快照中索引对应的条目（与屏幕显示一一对应）。搜索防抖窗口内
+/// `search_query` 已变化而列表未重建，按最新查询现算会把"非所见条目"解析为
+/// 点击目标；统一走快照保证所见即所启。快照为空（尚未渲染）时回退现算兜底。
+pub fn rendered_item_at(state: &Rc<RefCell<AppState>>, index: i32) -> Option<Item> {
+    let st = state.borrow();
+    if let Some(item) = st.rendered_items.borrow().get(index as usize) {
+        return Some(item.clone());
+    }
+    // 兜底：理论上 refresh_items_ui 先于任何点击/回车执行（启动即渲染），
+    // 快照不应为空；防御性现算保持旧行为。
+    let items = if st.search_query.is_empty() {
+        st.manager.items(&st.current_category_id)
+    } else {
+        st.manager.search_items(&st.search_query)
+    };
+    items.get(index as usize).cloned()
+}
+
+/// 运行指定索引的项目（单击/回车共用）；按渲染快照取项（所见即所启）。
 /// 仅负责取项与投递，实际启动异步执行（run_item_async）。
 pub fn run_item_at_index(state: &Rc<RefCell<AppState>>, index: i32) {
-    let (item, search_query) = {
-        let st = state.borrow();
-        let items = if st.search_query.is_empty() {
-            st.manager.items(&st.current_category_id)
-        } else {
-            st.manager.search_items(&st.search_query)
-        };
-        match items.get(index as usize) {
-            Some(it) => (it.clone(), st.search_query.clone()),
-            None => return,
-        }
+    let item = match rendered_item_at(state, index) {
+        Some(it) => it,
+        None => return,
     };
+    // %so% 展开须用"所见"查询（渲染快照），而非最新输入。
+    let search_query = state.borrow().rendered_query.borrow().clone();
     run_item_async(state, item, search_query);
 }
 
@@ -549,6 +589,10 @@ pub fn refresh_items_ui(ui: &MainWindow, state: &AppState, category_id: &str, qu
     } else {
         state.manager.search_items(query)
     };
+    // 渲染快照：点击/回车按此解析（与屏幕列表一一对应），杜绝搜索防抖
+    // 窗口/run_count 漂移/运行全部重排空窗下的"显示≠取项"错位启动。
+    *state.rendered_items.borrow_mut() = items.clone();
+    *state.rendered_query.borrow_mut() = query.to_string();
 
     let mut pending: Vec<Item> = Vec::new();
     // L-11：磁盘缓存解码任务队列（后台线程解码，UI 线程只显示占位）

@@ -22,16 +22,33 @@ pub(crate) fn session_pref_keys() -> &'static [&'static str] {
     &SESSION_PREF_KEYS
 }
 
-/// 从 extra_config 中筛出需保留的会话偏好（纯逻辑，可单测）。
-pub(crate) fn filter_session_prefs(
-    extra: &std::collections::HashMap<String, String>,
+/// 导入后的 extra_config 解析：**采纳导入文件偏好**（导出→导入往返自等），
+/// 但做三处本机化修正——
+/// 1) 覆盖本机会话偏好（语言/跟随鼠标/自动隐藏/低驻留/全屏勿扰，属当前会话
+///    运行状态，不应被导入文件覆盖）；
+/// 2) 丢弃本机窗口状态键（windowMaximized，与窗口几何整体替换语义一致，
+///    保留文档化的"随几何重置"行为）；
+/// 3) 背景图为**本机绝对路径**：导入文件里的路径在本机不存在则清空（防死路径
+///    残留与导出后迁移机型的误显示）。
+/// 纯逻辑，可单测。`current` 为导入前本机 extra_config，`imported` 为导入文件。
+pub(crate) fn resolve_import_extra_config(
+    current: &std::collections::HashMap<String, String>,
+    imported: &std::collections::HashMap<String, String>,
 ) -> std::collections::HashMap<String, String> {
-    let keys = session_pref_keys();
-    extra
-        .iter()
-        .filter(|(k, _)| keys.contains(&k.as_str()))
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect()
+    let mut merged = imported.clone();
+    for k in session_pref_keys() {
+        if let Some(v) = current.get(k) {
+            merged.insert(k.to_string(), v.clone());
+        }
+    }
+    merged.remove(crate::geometry::WINDOW_MAXIMIZED_KEY);
+    if let Some(bg) = merged.get("background_image") {
+        if !std::path::Path::new(bg).exists() {
+            log::warn!("Imported background image missing on this machine, cleared: {}", bg);
+            merged.remove("background_image");
+        }
+    }
+    merged
 }
 
 /// 应用全局热键：注销旧键 → 注册新键；失败时回滚重注册旧键（P1-7）。
@@ -163,13 +180,14 @@ pub fn import_config_apply(
     let loc = state.borrow().loc.clone();
     let mut st = state.borrow_mut();
     // M3：进入替换前快照完整 AppConfig——导入在保存失败时视为整体未发生，
-    // 回滚须恢复全部状态；特别地 extra_config 会被覆盖为"仅会话偏好"过滤
-    // 子集（丢弃 theme/icon_size 等非会话键），故必须连同快照一起还原。
+    // 回滚须恢复全部状态；extra_config 会经 resolve_import_extra_config
+    // 修正（会话键覆盖/窗口状态丢弃/背景图死路径清空），故必须连同快照一起还原。
     let pre_import = st.manager.config().clone();
     let (old_hk, new_hk, new_current) = {
         let cfg = st.manager.config_mut();
-        // 保留会话偏好（语言/跟随鼠标/自动隐藏/低驻留），其余整体替换
-        let keep = filter_session_prefs(&cfg.extra_config);
+        // B1：采纳导入文件偏好，仅本机化修正（会话键覆盖 + 窗口状态丢弃 +
+        // 背景图死路径清空）；导出→导入往返不再丢 theme/icon_size/font 等。
+        let keep = resolve_import_extra_config(&cfg.extra_config, &imported.extra_config);
         let old_hk = cfg.config.global_hotkey.clone();
         cfg.version = imported.version;
         cfg.data = imported.data;
@@ -255,57 +273,67 @@ mod tests {
     }
 
     #[test]
-    fn test_filter_keeps_only_session_prefs() {
-        let extra = hm(&[
-            ("language", "zh_CN"),
-            ("follow_mouse", "1"),
+    fn test_resolve_adopts_imported_prefs_roundtrip() {
+        // B1：导入采纳导入文件偏好（theme/icon_size/font 等不再被丢弃）——
+        // 导出（写全量 extra_config）→ 导入往返自等（会话键除外）。
+        let imported = hm(&[
             ("theme", "dark"),
-            ("windowWidth", "1000"),
-            ("auto_hide", "0"),
+            ("icon_size", "64"),
+            ("font_size", "2"),
+            ("sort_by_usage", "1"),
+            ("log_level", "debug"),
         ]);
-        let kept = filter_session_prefs(&extra);
-        assert_eq!(kept.len(), 3, "应只保留 language/follow_mouse/auto_hide");
-        assert_eq!(kept.get("language").unwrap(), "zh_CN");
-        assert_eq!(kept.get("follow_mouse").unwrap(), "1");
-        assert_eq!(kept.get("auto_hide").unwrap(), "0");
-        assert!(!kept.contains_key("theme"), "theme 非会话偏好应被丢弃");
-        assert!(
-            !kept.contains_key("windowWidth"),
-            "windowWidth 非会话偏好应被丢弃"
-        );
+        let current = hm(&[("follow_mouse", "0")]);
+        let merged = resolve_import_extra_config(&current, &imported);
+        assert_eq!(merged.get("theme").unwrap(), "dark");
+        assert_eq!(merged.get("icon_size").unwrap(), "64");
+        assert_eq!(merged.get("font_size").unwrap(), "2");
+        assert_eq!(merged.get("sort_by_usage").unwrap(), "1");
+        assert_eq!(merged.get("log_level").unwrap(), "debug");
     }
 
     #[test]
-    fn test_filter_keeps_all_pref_keys() {
-        let extra = hm(&[
-            ("language", "en"),
-            ("follow_mouse", "0"),
-            ("auto_hide", "1"),
-            ("low_resident", "1"),
-            ("fullscreen_dnd", "1"),
-        ]);
-        let kept = filter_session_prefs(&extra);
-        assert_eq!(kept.len(), 5, "全部 5 个会话偏好键都应保留");
-        assert_eq!(kept.get("low_resident").unwrap(), "1");
-        assert_eq!(kept.get("fullscreen_dnd").unwrap(), "1");
+    fn test_resolve_overlays_current_session_prefs() {
+        // 会话偏好（语言/跟随鼠标/自动隐藏/低驻留/全屏勿扰）覆盖导入文件值
+        let imported = hm(&[("follow_mouse", "1"), ("auto_hide", "1")]);
+        let current = hm(&[("follow_mouse", "0"), ("low_resident", "1")]);
+        let merged = resolve_import_extra_config(&current, &imported);
+        assert_eq!(merged.get("follow_mouse").unwrap(), "0", "本机会话值应覆盖导入");
+        assert_eq!(merged.get("auto_hide").unwrap(), "1", "导入非会话键保留");
+        assert_eq!(merged.get("low_resident").unwrap(), "1");
     }
 
     #[test]
-    fn test_filter_empty_returns_empty() {
-        let kept = filter_session_prefs(&HashMap::new());
-        assert!(kept.is_empty());
+    fn test_resolve_drops_window_maximized() {
+        // windowMaximized 为本机窗口状态，导入时随几何一致丢弃
+        let imported = hm(&[("windowMaximized", "1"), ("theme", "dark")]);
+        let merged = resolve_import_extra_config(&HashMap::new(), &imported);
+        assert!(!merged.contains_key("windowMaximized"));
+        assert_eq!(merged.get("theme").unwrap(), "dark");
     }
 
     #[test]
-    fn test_filter_drops_unknown_keys() {
-        let extra = hm(&[
-            ("theme", "light"),
-            ("config_integrity", "abc"),
-            ("windowX", "5"),
-            ("unknown", "x"),
-        ]);
-        let kept = filter_session_prefs(&extra);
-        assert!(kept.is_empty(), "全非会话偏好应得空: {:?}", kept);
+    fn test_resolve_clears_missing_background_image() {
+        // 背景图为本机绝对路径：导入文件路径不存在则清空
+        let missing = hm(&[("background_image", "Z:/nonexistent/bg.png")]);
+        let merged = resolve_import_extra_config(&HashMap::new(), &missing);
+        assert!(!merged.contains_key("background_image"));
+        // 存在的路径保留
+        let existing_path = std::env::temp_dir().join("gorun_bg_probe.png");
+        std::fs::write(&existing_path, b"x").unwrap();
+        let ok_path = existing_path.to_string_lossy().to_string();
+        let existing = hm(&[("background_image", &ok_path)]);
+        let merged = resolve_import_extra_config(&HashMap::new(), &existing);
+        assert_eq!(merged.get("background_image").unwrap(), &ok_path);
+        let _ = std::fs::remove_file(&existing_path);
+    }
+
+    #[test]
+    fn test_resolve_empty_imported_keeps_session_only() {
+        let current = hm(&[("follow_mouse", "0"), ("theme", "dark")]);
+        let merged = resolve_import_extra_config(&current, &HashMap::new());
+        assert_eq!(merged.get("follow_mouse").unwrap(), "0");
+        assert!(!merged.contains_key("theme"));
     }
 
     /// 构造最小 AppState（1 空分类；storage 指向独立临时文件），供热键测试用。
@@ -357,6 +385,8 @@ mod tests {
             last_soft_change: None,
             pending_run_results: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             item_hotkey_mgr: Rc::new(RefCell::new(crate::hotkey::ItemHotkeyManager::new())),
+            rendered_items: RefCell::new(Vec::new()),
+            rendered_query: RefCell::new(String::new()),
             item_hotkey_tx: {
                 let (tx, _rx) = std::sync::mpsc::channel::<String>();
                 tx

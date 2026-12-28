@@ -197,6 +197,8 @@ fn main() {
         last_soft_change: None,
         pending_run_results: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         item_hotkey_mgr: item_hotkey_mgr.clone(),
+        rendered_items: RefCell::new(Vec::new()),
+        rendered_query: RefCell::new(String::new()),
         item_hotkey_tx: ihk_tx,
         low_resident: low_resident_cell.clone(),
         // P3-11：F7 自动隐藏运行时标志（初值取配置；设置页开关可同时更新）

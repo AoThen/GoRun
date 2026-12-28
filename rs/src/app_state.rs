@@ -72,6 +72,15 @@ pub struct AppState {
         std::sync::Arc<std::sync::Mutex<Vec<RunOutcome>>>,
     /// 条目级全局热键管理器（F8/4.1）：多热键注册/分发。
     pub item_hotkey_mgr: Rc<RefCell<crate::hotkey::ItemHotkeyManager>>,
+    /// 当前渲染集合快照（与屏幕条目列表一一对应，refresh_items_ui 时更新）。
+    ///
+    /// 搜索防抖 300ms 窗口内 `search_query` 已更新但列表尚未重建，此时若
+    /// 按最新查询现算取项，会把"非所见条目"解析为点击目标（错位启动）。
+    /// 点击/回车一律按此快照解析，保证"显示集合 ≡ 运行取项集合"不变量。
+    /// 同时兜住搜索态 run_count 漂移与运行全部后 ≤500ms 常用优先重排空窗。
+    pub rendered_items: RefCell<Vec<crate::model::Item>>,
+    /// 渲染快照对应的查询串（`%so%` 展开须用"所见"查询而非最新输入）。
+    pub rendered_query: RefCell<String>,
     /// 条目热键触发通道发送端（item_id），由消费线程收。
     pub item_hotkey_tx: std::sync::mpsc::Sender<String>,
     /// P3/P5 后台低驻留：true 时窗口隐藏暂停 500ms Timer 非必要工作（可运行时经托盘切换）。
@@ -216,6 +225,8 @@ mod tests {
             last_soft_change: None,
             pending_run_results: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             item_hotkey_mgr: Rc::new(RefCell::new(crate::hotkey::ItemHotkeyManager::new())),
+            rendered_items: RefCell::new(Vec::new()),
+            rendered_query: RefCell::new(String::new()),
             item_hotkey_tx: ihk_tx,
             low_resident: Rc::new(std::cell::Cell::new(false)),
             auto_hide_flag: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -266,6 +277,34 @@ mod tests {
         assert!(state.manager.is_modified());
         assert!(state.save_fail_notified);
         let _ = std::fs::remove_file(&blocker);
+    }
+
+    #[test]
+    fn test_config_geom_mut_does_not_set_modified() {
+        // A2：几何写经 config_geom_mut 不置位 modified——纯几何会话（仅移动/
+        // 缩放窗口后退出）不应触发 save_if_modified → save_with_backup 轮转备份，
+        // 否则会用内容相同的配置冲刷误操作恢复快照。
+        let ok = std::env::temp_dir()
+            .join(format!("gorun_geom_nomod_{}.json", std::process::id()))
+            .to_str()
+            .unwrap()
+            .to_string();
+        let mut state = make_state(&ok);
+        assert!(!state.manager.is_modified());
+        // 几何写（不置脏）
+        {
+            let cfg = state.manager.config_geom_mut();
+            cfg.config.window_x = 200;
+            cfg.config.window_y = 300;
+        }
+        assert!(!state.manager.is_modified(), "几何写不得置位 modified");
+        // 纯几何会话退出：save_if_modified 无事可做（不轮转备份）
+        assert!(state.save_if_modified());
+        assert!(!state.manager.is_modified());
+        // 对照：config_mut（结构性变更）仍置位
+        let _ = state.manager.config_mut();
+        assert!(state.manager.is_modified());
+        let _ = std::fs::remove_file(&ok);
     }
 
     #[test]

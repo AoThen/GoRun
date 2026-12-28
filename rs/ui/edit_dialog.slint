@@ -16,6 +16,9 @@ export component EditDialog inherits Window {
     callback browse-target();
     callback browse-icon();
     callback new-category();
+    // 目标串变化（手动输入或浏览回填）：Rust 侧据此联动"管理员运行"可用性
+    //（网页类目标无本地可执行体，runas verb 无效，勾选无意义）。
+    callback target-changed();
 
     in property <string> title-text: "Edit Item";
     in property <string> label-name: "Name:";
@@ -43,6 +46,9 @@ export component EditDialog inherits Window {
     in-out property <string> item-remark;
     in-out property <string> item-hotkey;
     in-out property <bool> run-as-admin;
+    // 网页类目标（http/https/ftp/steam/mailto）禁用"管理员运行"勾选，防止
+    // 保存 URL 条目携带无意义的 runas 标志（run_item_async 兜底忽略）。
+    in property <bool> run-as-admin-enabled: true;
     in-out property <[string]> category-names;
     in-out property <int> selected-category-index: 0;
     in-out property <string> error-message: "";
@@ -80,7 +86,7 @@ export component EditDialog inherits Window {
             Text { text: root.label-target; width: 80px; color: Theme.text-1; }
             LineEdit {
                 text: root.item-target;
-                edited => { root.item-target = self.text; }
+                edited => { root.item-target = self.text; root.target-changed(); }
                 horizontal-stretch: 1;
             }
             Button {
@@ -198,6 +204,7 @@ export component EditDialog inherits Window {
             CheckBox {
                 text: root.run-as-admin-text;
                 checked <=> root.run-as-admin;
+                enabled: root.run-as-admin-enabled;
             }
         }
 

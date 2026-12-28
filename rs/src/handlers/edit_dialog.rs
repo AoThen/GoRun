@@ -89,6 +89,8 @@ fn wire_shared_callbacks(
                     if let Some(path) = fileops::browse_file_dialog(&t_title, &t_filter) {
                         d.set_item_target(path.clone().into());
                         ui_sync::fill_from_target(&d, &path, overwrite_name);
+                        // 浏览回填后联动"管理员运行"可用性（编辑态改目标为 URL 时禁用）
+                        d.invoke_target_changed();
                     }
                 }
             });
@@ -100,6 +102,20 @@ fn wire_shared_callbacks(
                 if let Some(d) = dlg_icon.upgrade() {
                     if let Some(path) = fileops::browse_file_dialog(&i_title, &i_filter) {
                         d.set_item_icon_path(path.into());
+                    }
+                }
+            });
+        }
+        // 目标串变化（手动输入/浏览回填）：网页类目标无本地可执行体，runas verb
+        // 无效——禁用"管理员运行"勾选并清掉已有勾选，与右键菜单拦截行为一致。
+        {
+            let dlg_target = dialog_weak.clone();
+            dlg_handle.on_target_changed(move || {
+                if let Some(d) = dlg_target.upgrade() {
+                    let is_url = crate::runner::is_url(&d.get_item_target());
+                    d.set_run_as_admin_enabled(!is_url);
+                    if is_url {
+                        d.set_run_as_admin(false);
                     }
                 }
             });
@@ -205,7 +221,9 @@ fn collect_draft(
     draft.keywords = dialog.get_item_keywords().to_string();
     draft.remark = dialog.get_item_remark().to_string();
     draft.hotkey = hotkey;
-    draft.run_as_admin = dialog.get_run_as_admin();
+    // 网页类目标禁用"管理员运行"（勾选框已禁用，此处兜住导入配置/极端路径
+    // 残留标志）：URL 无本地可执行体，runas verb 无效。
+    draft.run_as_admin = dialog.get_run_as_admin() && !crate::runner::is_url(&draft.target);
     draft.category_id = category_id;
     // P2-1：同分类重复 target 明确提示（新建拦截静默 add_item 失败；编辑拦截须
     // 在 delete_cache 之前——collect_draft 不触碰缓存，调用方成功返回后再清理）
@@ -381,6 +399,7 @@ pub fn show_edit_dialog_for_item(
     dialog.set_item_remark(item.remark.clone().into());
     dialog.set_item_hotkey(item.hotkey.clone().into());
     dialog.set_run_as_admin(item.run_as_admin);
+    dialog.set_run_as_admin_enabled(!crate::runner::is_url(&item.target));
     dialog.set_category_names(Rc::new(slint::VecModel::from(categories)).into());
     dialog.set_selected_category_index(selected_cat_idx as i32);
     // 独立 Window 跟随全局字体族（创建时从配置注入；切换时由设置页回调同步）
